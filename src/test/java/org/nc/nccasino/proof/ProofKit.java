@@ -110,10 +110,149 @@ public final class ProofKit {
         }
     }
 
+    /**
+     * A scheduler that reproduces CraftScheduler's main-thread rules as read
+     * from the Paper 1.21.11 (build 132) and Spigot 1.21.11 server bytecode:
+     * {@code nextRun = currentTick + max(delay, 0)}; each heartbeat first
+     * increments currentTick, then runs every task with nextRun <= currentTick
+     * in (nextRun, creation order) order, re-parsing newly scheduled tasks
+     * after every task (so a delay-0 task scheduled by a running task runs in
+     * the same heartbeat); a repeating task (period 0 is treated as 1) is
+     * re-queued after the heartbeat with nextRun = currentTick + period and
+     * keeps its creation order. Code run between heartbeats (a click) sees
+     * the current tick, so its delay-0 and delay-1 tasks both run next tick.
+     */
+    public static final class PaperScheduler {
+        private int currentTick;
+        private int nextId = 1;
+        private long created;
+        private final PriorityQueue<PTask> pending = new PriorityQueue<>(
+            Comparator.<PTask>comparingLong(t -> t.nextRun).thenComparingLong(t -> t.createdAt));
+        private final Set<Integer> cancelled = new HashSet<>();
+        private final BukkitScheduler bukkit = mock(BukkitScheduler.class, Mockito.withSettings().stubOnly());
+
+        private static final class PTask {
+            final int id;
+            final long createdAt;
+            final long period;
+            final Runnable body;
+            long nextRun;
+
+            PTask(int id, long createdAt, long period, Runnable body, long nextRun) {
+                this.id = id;
+                this.createdAt = createdAt;
+                this.period = period;
+                this.body = body;
+                this.nextRun = nextRun;
+            }
+        }
+
+        public PaperScheduler() {
+            doAnswer(call -> task(schedule(call.getArgument(1), 0L, -1L)))
+                .when(bukkit).runTask(any(), any(Runnable.class));
+            doAnswer(call -> task(schedule(call.getArgument(1), call.getArgument(2), -1L)))
+                .when(bukkit).runTaskLater(any(), any(Runnable.class), anyLong());
+            doAnswer(call -> task(schedule(call.getArgument(1), call.getArgument(2), repeat(call.getArgument(3)))))
+                .when(bukkit).runTaskTimer(any(), any(Runnable.class), anyLong(), anyLong());
+            doAnswer(call -> schedule(call.getArgument(1), call.getArgument(2), repeat(call.getArgument(3))))
+                .when(bukkit).scheduleSyncRepeatingTask(any(), any(Runnable.class), anyLong(), anyLong());
+            doAnswer(call -> schedule(call.getArgument(1), call.getArgument(2), -1L))
+                .when(bukkit).scheduleSyncDelayedTask(any(), any(Runnable.class), anyLong());
+            doAnswer(call -> schedule(call.getArgument(1), 0L, -1L))
+                .when(bukkit).scheduleSyncDelayedTask(any(), any(Runnable.class));
+            doAnswer(call -> {
+                cancelled.add((Integer) call.getArgument(0));
+                return null;
+            }).when(bukkit).cancelTask(anyInt());
+        }
+
+        private static long repeat(long period) {
+            return period == 0L ? 1L : (period < -1L ? -1L : period);
+        }
+
+        public BukkitScheduler asBukkit() {
+            return bukkit;
+        }
+
+        public int currentTick() {
+            return currentTick;
+        }
+
+        private int schedule(Runnable body, long delay, long period) {
+            int id = nextId++;
+            pending.add(new PTask(id, created++, period, body, currentTick + Math.max(0L, delay)));
+            return id;
+        }
+
+        private BukkitTask task(int id) {
+            return new BukkitTask() {
+                @Override
+                public int getTaskId() {
+                    return id;
+                }
+
+                @Override
+                public org.bukkit.plugin.Plugin getOwner() {
+                    return null;
+                }
+
+                @Override
+                public boolean isSync() {
+                    return true;
+                }
+
+                @Override
+                public boolean isCancelled() {
+                    return cancelled.contains(id);
+                }
+
+                @Override
+                public void cancel() {
+                    cancelled.add(id);
+                }
+            };
+        }
+
+        /** Repeating tasks still scheduled and not cancelled. */
+        public int liveRepeating() {
+            int live = 0;
+            for (PTask t : pending) {
+                if (t.period > 0 && !cancelled.contains(t.id)) {
+                    live++;
+                }
+            }
+            return live;
+        }
+
+        /** One server tick of the scheduler. */
+        public void heartbeat() {
+            currentTick++;
+            List<PTask> temp = new ArrayList<>();
+            while (!pending.isEmpty() && pending.peek().nextRun <= currentTick) {
+                PTask next = pending.poll();
+                if (cancelled.contains(next.id)) {
+                    continue;
+                }
+                next.body.run();
+                if (next.period > 0 && !cancelled.contains(next.id)) {
+                    next.nextRun = currentTick + next.period;
+                    temp.add(next);
+                }
+            }
+            pending.addAll(temp);
+        }
+
+        public void advance(int ticks) {
+            for (int i = 0; i < ticks; i++) {
+                heartbeat();
+            }
+        }
+    }
+
     /** An inventory that stores what is set; an AIR stack empties the slot, as on a server. */
     public static Inventory inventory(int size) {
         ItemStack[] contents = new ItemStack[size];
-        Inventory inventory = mock(Inventory.class);
+        Inventory inventory = mock(Inventory.class, Mockito.withSettings().stubOnly());
         when(inventory.getSize()).thenReturn(size);
         when(inventory.getItem(anyInt())).thenAnswer(call -> {
             int slot = call.getArgument(0);
@@ -158,9 +297,19 @@ public final class ProofKit {
     public static Registry<?> registry(Class<?> type) {
         Registry<?> registry = mock(Registry.class);
         Map<Object, Object> known = new HashMap<>();
-        when(registry.get(any())).thenAnswer(call -> known.computeIfAbsent(call.getArgument(0), key -> mock(type)));
-        when(registry.getOrThrow(any())).thenAnswer(call -> known.computeIfAbsent(call.getArgument(0), key -> mock(type)));
+        when(registry.get(any())).thenAnswer(call -> lookUp(known, call.getArgument(0), type));
+        when(registry.getOrThrow(any())).thenAnswer(call -> lookUp(known, call.getArgument(0), type));
         return registry;
+    }
+
+    /** Not computeIfAbsent: creating the mock can re-enter the registry (ConcurrentModificationException). */
+    private static Object lookUp(Map<Object, Object> known, Object key, Class<?> type) {
+        Object value = known.get(key);
+        if (value == null) {
+            value = mock(type);
+            known.put(key, value);
+        }
+        return value;
     }
 
     /** What a {@link #playerInventory} was given and had taken, in items. */
