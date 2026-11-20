@@ -975,6 +975,7 @@ private void exitGame(Player player) {
             activeTaskIds.add(miscTask.getTaskId());
             // Transition wheel to slower spin after bets close
             // Update to spinning ball and wheel
+            randomizeWheelStart();
             startSpinAnimation(activePlayers);
         }
     }
@@ -1656,10 +1657,26 @@ private int getNumberForSlot(int mainSlot, int quadrant) {
     if (number != null) {
         return number;
     } else {
-        //plugin.getLogger().warning("Error: No number associated with slot " + mainSlot + " in quadrant " + quadrant);
-        return 0;
+        // The ball stopped where no pocket is drawn. This used to count as 0,
+        // which made 0 more likely than the other pockets; draw one fairly.
+        return wheelLayout.get(SPIN_RANDOM.nextInt(wheelLayout.size()));
     }
-}  
+}
+
+/**
+ * Decides where each spin's wheel starts, and with it which pocket the ball
+ * ends in. The ball's travel and the wheel's turning are an animation whose
+ * end point, measured from the wheel's starting position, is not equally
+ * likely for every pocket, and that starting position is on screen while bets
+ * are open. Starting every spin from a pocket drawn here makes each of the 37
+ * pockets equally likely whatever the animation does.
+ */
+private static final java.security.SecureRandom SPIN_RANDOM = new java.security.SecureRandom();
+
+/** Turns the wheel to a random pocket as betting closes; see {@link #SPIN_RANDOM}. */
+private void randomizeWheelStart() {
+    wheelOffset = Math.floorMod(wheelOffset + SPIN_RANDOM.nextInt(wheelLayout.size()), wheelLayout.size());
+}
    
 
 private Map<Integer, List<Integer>> getTracksForCurrentQuadrant() {

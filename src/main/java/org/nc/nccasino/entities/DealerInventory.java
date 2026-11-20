@@ -74,6 +74,20 @@ public class DealerInventory implements InventoryHolder, Listener {
     }
 
     /**
+     * Whether this dealer has a table with players in a round right now.
+     *
+     * <p>A table and its scheduled round live on while the dealer's chunk is
+     * unloaded, and the dealer's body is a new entity when the chunk (or a
+     * Citizens NPC) comes back. Rebuilding the table for that new body tears
+     * the round down, which refunds every stake on it -- including a hand its
+     * player has already seen lose. A table in use is therefore kept.
+     */
+    public static boolean hasPlayersMidGame(UUID dealerId) {
+        DealerInventory table = dealerId == null ? null : inventories.get(dealerId);
+        return table != null && !table.playersMidGame().isEmpty();
+    }
+
+    /**
      * Closes, on the next tick, every open window whose game retired it. A
      * table torn down while the plugin keeps running -- a dealer rebuilt by
      * /ncc reload, a Citizens NPC respawning, an admin rebuilding a table --

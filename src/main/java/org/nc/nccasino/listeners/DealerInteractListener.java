@@ -385,21 +385,28 @@ public class DealerInteractListener implements Listener {
             AnimationMessage animationTable = new AnimationMessage(dealer, player, plugin, animationMessage, 0);
             player.openInventory(animationTable.getInventory());
 
-            animationTable.animateMessage(player, () -> afterAnimationComplete(player, dealerInventory));
+            animationTable.animateMessage(player, () -> afterAnimationComplete(player, dealerId));
         }, 1L);
     }
 
-    private void afterAnimationComplete(Player player, DealerInventory dealerInventory) {
+    private void afterAnimationComplete(Player player, UUID dealerId) {
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             if (player != null && player.isOnline()) {
                 activeAnimations.remove(player);
+                // The table as it is now: the one seen before the intro may have
+                // been rebuilt or deleted meanwhile, and opening that one threw.
+                DealerInventory dealerInventory = tableToOpenAfterIntro(dealerId);
                 if (dealerInventory != null) {
                     openDealerInventoryForPlayer(player, dealerInventory);
-                } else {
-                    Bukkit.getLogger().warning("Error: tried to open null dealerInventory");
                 }
             }
         }, 1L);
+    }
+
+    /** The dealer's current table, or null when it is gone or has no window left to open. */
+    static DealerInventory tableToOpenAfterIntro(UUID dealerId) {
+        DealerInventory current = dealerId == null ? null : DealerInventory.getInventory(dealerId);
+        return current == null || current.getInventory() == null ? null : current;
     }
 
     @EventHandler

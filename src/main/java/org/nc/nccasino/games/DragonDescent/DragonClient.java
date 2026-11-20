@@ -58,6 +58,8 @@ public class DragonClient extends Client implements TerminableSession {
     // disconnect that lands inside that ~10-tick window still count the
     // move instead of losing a floor the player already safely cleared.
     private Boolean pendingMoveSafe = null;
+    /** One move per floor: a second click on a floor already revealed must not count again. */
+    private final DragonMoveGate moveGate = new DragonMoveGate();
     private boolean sessionResolved = false;
     public DragonClient(DragonServer server, Player player, Nccasino plugin, String internalName) {
         super(server, player, plugin.getLocalization().text(player, "dragon-descent.title"), plugin, internalName);
@@ -624,7 +626,13 @@ public class DragonClient extends Client implements TerminableSession {
         if (gridCol < 0 || gridCol >= numColumns) return;
         final int safeGridCol = gridCol; // Create a final copy
 
-        if (floor == (currentFloor - displayOffset)) { 
+        if (floor == (currentFloor - displayOffset)) {
+            // This floor's move was already made and its row revealed: on the
+            // last floor, or before the move was counted, another click here
+            // used to be counted as one more cleared floor.
+            if (!moveGate.allows(currentFloor)) {
+                return;
+            }
             // The grid was fixed when the descent started, but the reveal is
             // the player-visible moment a result becomes known. Deny here,
             // before that reveal, if the dealer could not cover the pot
@@ -632,6 +640,7 @@ public class DragonClient extends Client implements TerminableSession {
             if (!ensureBudgetCoversNextFloor(floorsCleared)) {
                 return;
             }
+            moveGate.accept(currentFloor);
             moveLocked = true;
             revealRow(floor);
             if(this.inventory == null||gameGrid==null) return;
@@ -931,6 +940,7 @@ public class DragonClient extends Client implements TerminableSession {
         }
         taskIDs.clear();
         floorsCleared=0;
+        moveGate.reset();
         playerLost=false;
         gameOverTriggered = false; // Reset game state
         moveLocked = false;

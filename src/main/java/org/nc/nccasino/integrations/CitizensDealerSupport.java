@@ -471,6 +471,12 @@ public final class CitizensDealerSupport {
 
         Dealer.tagCitizensDealer(living, dealerId, internalName, displayName, gameType, npc.getUniqueId());
         adoptBody(npc, living);
+        if (org.nc.nccasino.entities.DealerInventory.hasPlayersMidGame(dealerId)) {
+            // The NPC only got a new body (its chunk reloaded, or it respawned).
+            // Rebuilding the table would tear down the round being played on it
+            // and refund every stake, even a hand already seen to lose.
+            return;
+        }
         Dealer.updateGameType(living, gameType, timer, animationMessage, displayName,
             readChipSizes(path), currencyMaterial, currencyName);
     }

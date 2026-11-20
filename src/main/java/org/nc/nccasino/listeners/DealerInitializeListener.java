@@ -20,6 +20,15 @@ public class DealerInitializeListener implements Listener {
         this.plugin = plugin;
     }
 
+    /**
+     * Whether a dealer found in a loading chunk gets its table rebuilt. A table
+     * with players in a round is kept: rebuilding it refunds their stakes, so
+     * leaving and returning (the chunk unloads and loads) undid a losing hand.
+     */
+    static boolean rebuildsOnChunkLoad(java.util.UUID dealerId) {
+        return !org.nc.nccasino.entities.DealerInventory.hasPlayersMidGame(dealerId);
+    }
+
     @EventHandler
     public void onChunkLoad(ChunkLoadEvent event) {
         Chunk chunk = event.getChunk();
@@ -33,7 +42,12 @@ public class DealerInitializeListener implements Listener {
                     }
                     if (Dealer.isDealer(mob) && Dealer.getBackend(mob) != Dealer.Backend.CITIZENS) {
                        // plugin.getLogger().info("[Debug] Found dealer in chunk " + chunk.getX() + "," + chunk.getZ() + ": " + mob.getType());
-                        plugin.reloadDealer(mob);
+                        if (rebuildsOnChunkLoad(Dealer.getUniqueId(mob))) {
+                            plugin.reloadDealer(mob);
+                        } else {
+                            // The round in progress goes on; only the new body is set up.
+                            Dealer.lockStackAges(mob);
+                        }
                         new JockeyManager(mob);
                     } else if (mob instanceof Villager || mob instanceof PiglinBrute) {
                        // plugin.getLogger().info("[Debug] Found potential dealer mob in chunk " + chunk.getX() + "," + chunk.getZ() + ": " + mob.getType());
