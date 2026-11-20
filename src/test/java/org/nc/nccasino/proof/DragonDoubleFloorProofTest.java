@@ -169,11 +169,12 @@ class DragonDoubleFloorProofTest {
             scheduler.advance(1);
             maxFloors = Math.max(maxFloors, d.<Integer>field("floorsCleared"));
         }
-        assertTrue(d.ledger.totalAdded() > 0, "precondition: the descent cashed out by itself");
+        // With the bug the double count reaches the last floor and the descent cashes out by itself;
+        // without it the player stands on floor 2 with floor 3 still to play.
         assertEquals(2, maxFloors,
             "BUG D1/B1 (any floor): one pick on floor 2 (second click at tick " + secondClickTick
                 + "), floor 3 never played, yet the descent counted " + maxFloors
-                + " floors and auto-cashed out paying " + d.ledger.totalAdded() + " on 100 (fair for 2 floors: 222.75)");
+                + " floors; paid so far " + d.ledger.totalAdded() + " on 100 (fair for 2 floors: 222.75)");
     }
 
     private void assertPaid(Descent d, int floorsCleared) {
