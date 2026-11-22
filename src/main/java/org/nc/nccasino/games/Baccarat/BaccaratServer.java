@@ -357,11 +357,7 @@ public class BaccaratServer extends Server {
                 double amount = entry.getValue();
                 totalBets.computeIfPresent(entry.getKey(), (k, v) -> (v - amount) <= 0 ? null : v - amount);
             }
-            for (BaccaratClient.BetOption betType : BaccaratClient.BetOption.values()) {
-                broadcastUpdate("UPDATE_BET_DISPLAY", new BetDisplayData(
-                    betType, 0.0, totalBets.getOrDefault(betType, 0.0)
-                ));
-            }
+            broadcastBetDisplays();
         }
         sendSeatUpdates();
     }
@@ -543,12 +539,20 @@ public class BaccaratServer extends Server {
     }
     
     
-    private void undoAllBets(Player player) {
+    /**
+     * Takes every bet of this player off the table.
+     *
+     * @return what was actually removed: the only amount the client may refund,
+     *     since its own totals can be stale
+     */
+    double undoAllBets(Player player) {
         UUID playerId = player.getUniqueId();
-        if (!playerBets.containsKey(playerId)) return;
+        if (!playerBets.containsKey(playerId)) return 0.0;
     
+        double removed = 0.0;
         for (BaccaratClient.BetOption betType : new ArrayList<>(playerBets.get(playerId).keySet())) {
             double amount = playerBets.get(playerId).get(betType);
+            removed += amount;
             totalBets.computeIfPresent(betType, (k, v) -> (v - amount) <= 0 ? null : v - amount);
         }        
     

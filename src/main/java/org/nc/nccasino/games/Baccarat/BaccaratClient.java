@@ -3,7 +3,6 @@ package org.nc.nccasino.games.Baccarat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
@@ -559,7 +558,11 @@ public class BaccaratClient extends Client implements TerminableSession {
         
         // Undo All Bets
         if (slot == 45) {
-            if (betStacks.isEmpty()) {
+            // The server's figure, not the local totals: those can be stale, and
+            // refunding them while the server drops the real bets loses the stake.
+            BaccaratServer baccaratServer = (BaccaratServer) server;
+            double held = baccaratServer.getPlayerBetTotal(player.getUniqueId());
+            if (held <= 0) {
                 switch (plugin.getPreferences(player.getUniqueId()).getMessageSetting()) {
                     case STANDARD:
                         player.sendMessage(text("baccarat.invalid-action"));
@@ -574,17 +577,19 @@ public class BaccaratClient extends Client implements TerminableSession {
                     player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, SoundCategory.MASTER, 1.0f, 1.0f);
                 return;
             }
-            double totalRefund = betStacks.values().stream().flatMap(Collection::stream).mapToDouble(Double::doubleValue).sum();
             String undoAllActionId = org.nc.nccasino.budget.WagerActionIds.inventoryClick(
-                budgetSessionId, player, event, "baccarat-undo-all", Money.of(totalRefund));
+                budgetSessionId, player, event, "baccarat-undo-all", Money.of(held));
             if (!wagerActionGuard.accept(undoAllActionId)) {
+                return;
+            }
+            double totalRefund = baccaratServer.undoAllBets(player);
+            if (totalRefund <= 0) {
                 return;
             }
             shrinkPortfolioReservationTo(java.util.Collections.emptyMap(), totalRefund, undoAllActionId);
             betHistory.clear();
             betStacks.clear();
             creditPlayer(player, totalRefund);
-            sendUpdateToServer("UNDO_ALL_BETS", null);
             refreshAllBetDisplays();
             if (SoundHelper.getSoundSafely("entity.villager.work_cartographer", player) != null)
                 player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_WORK_CARTOGRAPHER, SoundCategory.MASTER, 1.0f, 1.0f);

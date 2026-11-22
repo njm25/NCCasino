@@ -313,6 +313,12 @@ public class DealerBudgetService {
         if (!settings.mode().isLimited()) {
             return Commitment.forUnlimitedDealer();
         }
+        if (totalExposureAfterIncrease != null
+            && totalExposureAfterIncrease.maxGrossPayout().compareTo(existing.amount()) < 0) {
+            // Not an increase. Lowering a reservation here would leave live
+            // wagers without their backing; a returned stake goes through reduce().
+            return Commitment.refused(AdmissionDecision.NUMERIC_LIMIT);
+        }
         refreshFunding(dealerInternalName, settings);
 
         // Judge the increase against what is available once this commitment's

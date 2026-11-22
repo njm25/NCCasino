@@ -311,6 +311,25 @@ class DealerBudgetServiceTest {
     }
 
     @Test
+    void anIncreaseThatWouldLowerTheReservationIsRefused() {
+        // Baccarat once rebuilt a portfolio from zeroed totals and "increased"
+        // a 600 reservation down to 2, freeing the backing of live bets.
+        makeLimited("10000", 1);
+        store.deposit(DEALER, money("1000"));
+        Commitment open = reserve("portfolio-1", Exposure.of(money("100"), money("600")));
+        assertTrue(open.isAccepted());
+
+        Commitment lowered = service.increase(
+            DEALER, open, Exposure.of(money("1"), money("2")), money("1"), "bet-1");
+
+        assertFalse(lowered.isAccepted());
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("600")),
+            "the live reservation must keep its backing");
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1100")),
+            "the refused bet must not have posted its stake");
+    }
+
+    @Test
     void aDifferentOperationWithTheSameResultingExposureStillCreditsItsStakeOnce() {
         // A portfolio's worst-case payout can legitimately stay the same
         // across two distinct additional bets (the new bet's own worst case
