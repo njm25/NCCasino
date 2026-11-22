@@ -75,7 +75,11 @@ public class PlayerSessionListener implements Listener {
         // the kick path by the server but is not a judgement about the
         // player; leaving it unmarked lets the quit that follows be handled
         // as an ordinary disconnect, so a committed win is still honored.
-        if (!KickClassifier.isPunitive(paperKickCause(event), event.getReason(), spigotRestartMessage())) {
+        // A kick sent by another plugin (which may be an AFK kick as easily as
+        // an anti-cheat) is left unmarked too, unless config.yml says it forfeits.
+        boolean forfeitOnPluginKick = plugin.getConfig().getBoolean(KickClassifier.PATH_FORFEIT_ON_PLUGIN_KICK, false);
+        if (!KickClassifier.isPunitive(paperKickCause(event), event.getReason(), spigotRestartMessage(),
+                forfeitOnPluginKick)) {
             return;
         }
 

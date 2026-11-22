@@ -37,6 +37,18 @@ payouts:
   # only means the player must claim manually with /ncc claim first.
   clear-bank-before-wager: true
 
+kicks:
+  # A kick that is a judgement about the player (/kick, a ban, the server's
+  # own flying or spam kick) forfeits the game they are in. A timeout, the
+  # server's idle kick, a second login or a restart never does: the player
+  # is treated as having disconnected.
+  #
+  # A kick sent by another plugin cannot be told apart: it may be an AFK
+  # kick as easily as an anti-cheat. On Spigot the same is true of /kick
+  # with a custom reason. false treats these as a disconnect too, so each
+  # game's normal disconnect rule applies. true makes them forfeit.
+  forfeit-on-plugin-kick: false
+
 # Per-dealer bounded-liability budget. Configured per dealer under
 # dealers.<internal-name>.budget -- there is no global default block here
 # because a missing budget section already means UNLIMITED, identical to

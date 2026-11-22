@@ -21,8 +21,19 @@ import java.util.regex.Pattern;
  * <p>Paper reports a structured cause, used when available. Spigot only gives
  * the reason text, which for these server-originated kicks is the vanilla
  * message rendered in English, plus the restart message from spigot.yml.
+ *
+ * <p>A kick sent by another plugin cannot be told apart: an AFK plugin and an
+ * anti-cheat both arrive as Paper's {@code PLUGIN} cause, and on Spigot as
+ * arbitrary text (as does {@code /kick} with a custom reason). Those are
+ * ordinary disconnects unless {@link #PATH_FORFEIT_ON_PLUGIN_KICK} is set.
  */
 public final class KickClassifier {
+
+    /** config.yml switch: {@code true} makes a kick that cannot be told apart forfeit. */
+    public static final String PATH_FORFEIT_ON_PLUGIN_KICK = "kicks.forfeit-on-plugin-kick";
+
+    /** Paper's cause for {@code Player.kickPlayer}/{@code Player.kick} called by another plugin. */
+    static final String PLUGIN_CAUSE = "PLUGIN";
 
     /** Paper {@code PlayerKickEvent.Cause} names that are not a judgement about the player. */
     static final Set<String> NON_PUNITIVE_CAUSES = Set.of(
@@ -42,6 +53,15 @@ public final class KickClassifier {
         "this server requires a custom resource pack"
     );
 
+    /** Vanilla's kicks that are a judgement about the player, as Spigot reports them. */
+    static final List<String> PUNITIVE_REASONS = List.of(
+        "kicked by an operator",
+        "you are banned from this server",
+        "you have been ip banned from this server",
+        "flying is not enabled on this server",
+        "kicked for spamming"
+    );
+
     private static final Pattern COLOR_CODES = Pattern.compile("(?i)[§&][0-9A-FK-ORX]");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
@@ -52,26 +72,29 @@ public final class KickClassifier {
      * @param paperCause the Paper kick cause's enum name, or {@code null} on Spigot
      * @param reason the kick reason text
      * @param restartMessage spigot.yml's {@code messages.restart}, or {@code null}
+     * @param forfeitOnPluginKick what to answer for a kick that cannot be told apart
      * @return {@code true} when the kick should forfeit like any other kick
      */
-    public static boolean isPunitive(String paperCause, String reason, String restartMessage) {
+    public static boolean isPunitive(String paperCause, String reason, String restartMessage,
+                                     boolean forfeitOnPluginKick) {
         if (paperCause != null && !paperCause.equals("UNKNOWN")) {
+            if (paperCause.equals(PLUGIN_CAUSE)) {
+                return forfeitOnPluginKick;
+            }
             return !NON_PUNITIVE_CAUSES.contains(paperCause);
         }
         String normalized = normalize(reason);
-        if (normalized.isEmpty()) {
-            return true;
-        }
         String restart = normalize(restartMessage);
-        if (!restart.isEmpty() && normalized.equals(restart)) {
+        if (!normalized.isEmpty() && normalized.equals(restart)) {
             return false;
         }
-        for (String nonPunitive : NON_PUNITIVE_REASONS) {
-            if (normalized.equals(nonPunitive)) {
-                return false;
-            }
+        if (NON_PUNITIVE_REASONS.contains(normalized)) {
+            return false;
         }
-        return true;
+        if (PUNITIVE_REASONS.contains(normalized)) {
+            return true;
+        }
+        return forfeitOnPluginKick;
     }
 
     static String normalize(String text) {
