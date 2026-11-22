@@ -572,7 +572,7 @@ public class CoinFlipClient extends Client implements TerminableSession {
     }
 
     private void handlePlayerOneLeave(){
-        if(chairOneOccupant.getUniqueId().equals(player.getUniqueId())){
+        if(chairOneOccupant != null && chairOneOccupant.getUniqueId().equals(player.getUniqueId())){
             clearBettingRow();
             replaceBottomRow();
             if(!betStack.isEmpty()){
@@ -591,11 +591,17 @@ public class CoinFlipClient extends Client implements TerminableSession {
 
     private void handlePlayerTwoLeave(){
 
-        addItemAndLore(Material.OAK_STAIRS, 1, clickHereToSit, slotMapping.get(SlotOption.HANDLE_CHAIR_2));
-        if(chairTwoOccupant.getUniqueId().equals(player.getUniqueId())){
+        if(chairOneOccupant == null && mode == CoinFlipMode.PLAYER_VS_PLAYER){
+            // Both players are gone (a spectator's view): the table is empty again.
+            addItemAndLore(Material.OAK_STAIRS, 1, text("coin-flip.seat-unavailable"), slotMapping.get(SlotOption.HANDLE_CHAIR_2), text("coin-flip.sit-other-chair"));
+        }
+        else{
+            addItemAndLore(Material.OAK_STAIRS, 1, clickHereToSit, slotMapping.get(SlotOption.HANDLE_CHAIR_2));
+        }
+        if(chairTwoOccupant != null && chairTwoOccupant.getUniqueId().equals(player.getUniqueId())){
             clearHandleButton();
         }
-        else if(chairOneOccupant.getUniqueId().equals(player.getUniqueId())){
+        else if(chairOneOccupant != null && chairOneOccupant.getUniqueId().equals(player.getUniqueId())){
             if(!gameActive && betAmount > 0){
                 addItemAndLore(
                     Material.LEVER
