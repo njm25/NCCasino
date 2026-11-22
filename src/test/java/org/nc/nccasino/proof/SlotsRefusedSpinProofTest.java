@@ -147,10 +147,9 @@ class SlotsRefusedSpinProofTest {
 
         assertTrue(p.messages.stream().anyMatch(m -> m.contains("slots.insufficient-funds")),
             "precondition: the spin was refused as unaffordable; messages=" + p.messages);
-        // Passes on this code: the withdraw did reach the offhand (it is now empty) and the
-        // rollback put the 10 into storage slot 5 -- the mechanism the SL1 test relies on.
-        assertNull(inv.slots[CraftLikeInventory.OFFHAND], "the withdrawal scanned and emptied the offhand slot 40");
-        assertEquals(10, inv.countStorage(Material.EMERALD), "with room, all 10 come back (into storage, not the offhand)");
+        // On c84267a the withdraw emptied the offhand and the rollback put the 10 into storage
+        // slot 5. With the fix (balance checked first, exact stacks restored) nothing moves.
+        assertEquals(10, inv.countAll(Material.EMERALD), "with room, all 10 stay with the player");
     }
 
     // ---- E3 + V5 ---------------------------------------------------------------

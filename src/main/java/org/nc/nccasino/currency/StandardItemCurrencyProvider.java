@@ -1,5 +1,7 @@
 package org.nc.nccasino.currency;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import org.bukkit.Material;
@@ -61,6 +63,10 @@ public class StandardItemCurrencyProvider implements CurrencyProvider {
 
 		PlayerInventory inv = player.getInventory();
 		int remaining = amount;
+		// What each touched slot held, so a withdrawal that falls short can put
+		// the very same stacks (metadata included) back where they came from.
+		List<Integer> takenSlots = new ArrayList<>();
+		List<ItemStack> takenStacks = new ArrayList<>();
 
 		for (int slot = 0; slot < inv.getSize() && remaining > 0; slot++) {
 			ItemStack stack = inv.getItem(slot);
@@ -68,6 +74,8 @@ public class StandardItemCurrencyProvider implements CurrencyProvider {
 				continue;
 			}
 
+			takenSlots.add(slot);
+			takenStacks.add(stack.clone());
 			int stackAmount = stack.getAmount();
 			int take = Math.min(stackAmount, remaining);
 			int newAmount = stackAmount - take;
@@ -82,7 +90,43 @@ public class StandardItemCurrencyProvider implements CurrencyProvider {
 			remaining -= take;
 		}
 
+		if (remaining > 0 && !takenSlots.isEmpty()) {
+			// Refused part-way: the caller gets nothing it can keep, so hand
+			// everything back and report only what could not be restored.
+			return restoreTaken(player, internalName, inv, mat, takenSlots, takenStacks);
+		}
 		return amount - remaining;
+	}
+
+	/**
+	 * Puts every stack a short withdrawal took back into its own slot.
+	 *
+	 * @return how many units are still missing afterwards -- {@code 0} unless
+	 *         the inventory refused a stack, in which case the caller still
+	 *         owes the player exactly that many
+	 */
+	private int restoreTaken(Player player, String internalName, PlayerInventory inv, Material mat,
+			List<Integer> takenSlots, List<ItemStack> takenStacks) {
+		int missing = 0;
+		for (int i = 0; i < takenSlots.size(); i++) {
+			int slot = takenSlots.get(i);
+			ItemStack original = takenStacks.get(i);
+			try {
+				inv.setItem(slot, original);
+			} catch (RuntimeException e) {
+				plugin.getLogger().severe("[NCCasino] Could not return a refused wager stack to slot " + slot
+					+ " of " + player.getUniqueId() + " at dealer " + internalName + ": " + e);
+			}
+			ItemStack now = inv.getItem(slot);
+			int held = now != null && now.getType() == mat ? now.getAmount() : 0;
+			missing += Math.max(0, original.getAmount() - held);
+		}
+		if (missing > 0) {
+			plugin.getLogger().severe("[NCCasino] A refused wager of " + mat + " at dealer " + internalName
+				+ " left " + missing + " unit(s) that could not be put back into the inventory of "
+				+ player.getUniqueId() + "; reporting them as withdrawn so the caller can return them.");
+		}
+		return missing;
 	}
 
 	@Override

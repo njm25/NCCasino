@@ -8,10 +8,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.nc.nccasino.Nccasino;
 
+import org.mockito.Mockito;
+
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.logging.Logger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -85,6 +91,75 @@ class StandardItemCurrencyProviderTest {
     void nonPositiveAmountIsTriviallySuccessful() {
         assertTrue(provider.deposit(null, null, 0));
         assertTrue(provider.deposit(null, null, -1));
+    }
+
+    @Test
+    void fullWithdrawalTakesExactlyTheAmount() {
+        ItemStack[] slots = new ItemStack[41];
+        slots[7] = new ItemStack(Material.EMERALD, 5);
+        slots[40] = new ItemStack(Material.EMERALD, 10);
+        when(player.getInventory()).thenReturn(slotInventory(slots, Set.of()));
+
+        assertEquals(12, provider.withdraw(player, "table", 12));
+        assertNull(slots[7]);
+        assertEquals(3, slots[40].getAmount());
+    }
+
+    @Test
+    void shortWithdrawalPutsEveryStackBackInItsOwnSlot() {
+        ItemStack[] slots = new ItemStack[41];
+        slots[3] = new ItemStack(Material.DIRT, 64);
+        slots[7] = new ItemStack(Material.EMERALD, 5);
+        slots[40] = new ItemStack(Material.EMERALD, 10);
+        when(player.getInventory()).thenReturn(slotInventory(slots, Set.of()));
+
+        assertEquals(0, provider.withdraw(player, "table", 25));
+        assertEquals(5, slots[7].getAmount());
+        assertEquals(10, slots[40].getAmount());
+        assertEquals(64, slots[3].getAmount());
+    }
+
+    @Test
+    void aStackTheInventoryWillNotTakeBackIsReportedAsStillWithdrawn() {
+        ItemStack[] slots = new ItemStack[41];
+        slots[7] = new ItemStack(Material.EMERALD, 5);
+        slots[40] = new ItemStack(Material.EMERALD, 10);
+        when(player.getInventory()).thenReturn(slotInventory(slots, Set.of(40)));
+        Logger logger = Logger.getLogger("StandardItemCurrencyProviderTest");
+        logger.setUseParentHandlers(false);
+        when(plugin.getLogger()).thenReturn(logger);
+
+        // Never mistaken for a completed debit, and never reported as nothing taken.
+        assertEquals(10, provider.withdraw(player, "table", 25));
+        assertEquals(5, slots[7].getAmount());
+        assertNull(slots[40]);
+    }
+
+    /** Slot-array inventory; {@code refusing} slots silently ignore a stack being put back. */
+    private static PlayerInventory slotInventory(ItemStack[] slots, Set<Integer> refusing) {
+        return mock(PlayerInventory.class, call -> {
+            Object[] args = call.getArguments();
+            switch (call.getMethod().getName()) {
+                case "getSize":
+                    return slots.length;
+                case "getItem":
+                    if (args.length == 1 && args[0] instanceof Integer slot) {
+                        return slots[slot];
+                    }
+                    break;
+                case "setItem":
+                    if (args.length == 2 && args[0] instanceof Integer slot) {
+                        if (args[1] == null || !refusing.contains(slot)) {
+                            slots[slot] = (ItemStack) args[1];
+                        }
+                        return null;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            return Mockito.RETURNS_DEFAULTS.answer(call);
+        });
     }
 
     private static ItemStack stack(Material type, int amount, int maxStackSize) {

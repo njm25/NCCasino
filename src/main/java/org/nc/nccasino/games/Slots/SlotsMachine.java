@@ -3193,9 +3193,33 @@ public class SlotsMachine extends DealerInventory implements TerminableSession {
         }
         CurrencyProvider provider = getCurrencyProvider();
         if (provider != null) {
-            return WagerTransaction.tryWithdraw(provider, player, internalName, (double) totalBetUnits);
+            return WagerTransaction.tryWithdraw(
+                provider, player, internalName, (double) totalBetUnits, this::returnRefusedDebit);
         }
         return tryWithdrawRawMaterial(totalBetUnits);
+    }
+
+    /**
+     * A refused debit kept {@code units} it could not put back in the
+     * inventory. They are still the player's: route them the way a payout
+     * that does not fit goes (overflow bank, then a pending payout), and say
+     * so in the log either way.
+     */
+    private void returnRefusedDebit(int units) {
+        long owed = creditPlayerDirect(units);
+        boolean queued = owed > 0 && plugin.getPendingPayoutStore() != null
+            && queuePayout(owed, PayoutMessages.committedResultContext("Slots"));
+        String what = "[NCCasino] A refused Slots wager took " + units
+            + " that could not be put back in the inventory -- player=" + playerId + ", dealer=" + internalName
+            + ", currencyMode=" + currencyMode + ": ";
+        if (owed <= 0) {
+            plugin.getLogger().warning(what + "returned through the overflow bank.");
+        } else if (queued) {
+            plugin.getLogger().warning(what + owed + " queued as a pending payout.");
+        } else {
+            plugin.getLogger().severe(what + owed
+                + " could not be banked or queued either and requires manual reconciliation.");
+        }
     }
 
     private boolean tryWithdrawRawMaterial(long amountUnits) {

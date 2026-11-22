@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -17,12 +19,20 @@ import org.junit.jupiter.api.Test;
  */
 class WagerTransactionTest {
 
+    /** What each refused debit reported it took and could not give back. */
+    private final List<Integer> unreturned = new ArrayList<>();
+
+    private boolean tryWithdraw(CurrencyProvider provider, double amount) {
+        return WagerTransaction.tryWithdraw(provider, null, "table", amount, unreturned::add);
+    }
+
     private static final class FakeCurrencyProvider implements CurrencyProvider {
         private final CurrencyMode mode;
         private int balance;
         private Integer forcedWithdrawResult;
         int depositedTotal = 0;
         int withdrawCallCount = 0;
+        boolean depositSucceeds = true;
 
         FakeCurrencyProvider(CurrencyMode mode, int balance) {
             this.mode = mode;
@@ -63,6 +73,9 @@ class WagerTransactionTest {
 
         @Override
         public boolean deposit(Player player, String internalName, int amount) {
+            if (!depositSucceeds) {
+                return false;
+            }
             balance += amount;
             depositedTotal += amount;
             return true;
@@ -113,7 +126,7 @@ class WagerTransactionTest {
     void successfulVaultDecimalWithdrawal() {
         FakeVaultCurrencyProvider provider = new FakeVaultCurrencyProvider(25.0);
         provider.setNextWithdrawSucceeds(true);
-        assertTrue(WagerTransaction.tryWithdraw(provider, null, "table", 12.5));
+        assertTrue(tryWithdraw(provider,12.5));
         assertEquals(1, provider.withdrawCallCount);
     }
 
@@ -122,13 +135,13 @@ class WagerTransactionTest {
         FakeVaultCurrencyProvider provider = new FakeVaultCurrencyProvider(25.0);
         assertTrue(provider.hasAtLeastDecimal(null, "table", BigDecimal.valueOf(12.5)));
         provider.setNextWithdrawSucceeds(false);
-        assertFalse(WagerTransaction.tryWithdraw(provider, null, "table", 12.5));
+        assertFalse(tryWithdraw(provider,12.5));
     }
 
     @Test
     void successfulStandardWithdrawalDebitsExactlyOnce() {
         FakeCurrencyProvider provider = new FakeCurrencyProvider(CurrencyMode.STANDARD, 100);
-        assertTrue(WagerTransaction.tryWithdraw(provider, null, "table", 20.0));
+        assertTrue(tryWithdraw(provider,20.0));
         assertEquals(80, provider.getBalance(null, "table"));
         assertEquals(1, provider.withdrawCallCount);
         assertEquals(0, provider.depositedTotal);
@@ -138,7 +151,7 @@ class WagerTransactionTest {
     void partialStandardWithdrawalIsRolledBackAndReportedAsFailure() {
         FakeCurrencyProvider provider = new FakeCurrencyProvider(CurrencyMode.STANDARD, 100);
         provider.forceNextWithdrawResult(12);
-        assertFalse(WagerTransaction.tryWithdraw(provider, null, "table", 20.0));
+        assertFalse(tryWithdraw(provider,20.0));
         assertEquals(12, provider.depositedTotal);
         assertEquals(100, provider.getBalance(null, "table"));
     }
@@ -147,20 +160,38 @@ class WagerTransactionTest {
     void zeroWithdrawalIsAFailureWithNoRollbackNeeded() {
         FakeCurrencyProvider provider = new FakeCurrencyProvider(CurrencyMode.STANDARD, 5);
         provider.forceNextWithdrawResult(0);
-        assertFalse(WagerTransaction.tryWithdraw(provider, null, "table", 20.0));
+        assertFalse(tryWithdraw(provider,20.0));
         assertEquals(0, provider.depositedTotal);
     }
 
     @Test
     void nonPositiveAmountNeverAttemptsAWithdrawal() {
         FakeCurrencyProvider provider = new FakeCurrencyProvider(CurrencyMode.STANDARD, 100);
-        assertFalse(WagerTransaction.tryWithdraw(provider, null, "table", 0.0));
-        assertFalse(WagerTransaction.tryWithdraw(provider, null, "table", -5.0));
+        assertFalse(tryWithdraw(provider,0.0));
+        assertFalse(tryWithdraw(provider,-5.0));
         assertEquals(0, provider.withdrawCallCount);
     }
 
     @Test
     void nullProviderNeverThrows() {
-        assertFalse(WagerTransaction.tryWithdraw(null, null, "table", 20.0));
+        assertFalse(tryWithdraw(null, 20.0));
+    }
+
+    @Test
+    void aRefusedGiveBackIsHandedToTheCallerInsteadOfBeingDropped() {
+        FakeCurrencyProvider provider = new FakeCurrencyProvider(CurrencyMode.STANDARD, 100);
+        provider.forceNextWithdrawResult(12);
+        provider.depositSucceeds = false;
+        assertFalse(tryWithdraw(provider, 20.0));
+        assertEquals(List.of(12), unreturned);
+    }
+
+    @Test
+    void nothingIsReportedUnreturnedWhenTheGiveBackLands() {
+        FakeCurrencyProvider provider = new FakeCurrencyProvider(CurrencyMode.STANDARD, 100);
+        provider.forceNextWithdrawResult(12);
+        assertFalse(tryWithdraw(provider, 20.0));
+        assertTrue(tryWithdraw(new FakeCurrencyProvider(CurrencyMode.STANDARD, 100), 20.0));
+        assertEquals(List.of(), unreturned);
     }
 }
