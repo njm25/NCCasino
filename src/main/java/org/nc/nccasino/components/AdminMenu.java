@@ -1667,8 +1667,10 @@ public class AdminMenu extends Menu {
                 return;
             }
     
-            // Force-load chunk
-            newLocation.getChunk().setForceLoaded(true);
+            // Keep the chunk loaded for the move only. A plugin chunk ticket is
+            // released when the move ends below and never outlives the plugin;
+            // the force-load used here before was never undone.
+            newLocation.getChunk().addPluginChunkTicket(plugin);
     
             // Start teleport attempt sequence
             attemptTeleport(player, newLocation, dealerId, 1);
@@ -1793,6 +1795,7 @@ public class AdminMenu extends Menu {
             }
     
             // Mark move as complete
+            chunk.removePluginChunkTicket(plugin);
             movingDealers.remove(dealerId);
             moveMode.remove(player.getUniqueId());
             plugin.deleteAssociatedInventories(dealer);
@@ -1818,6 +1821,7 @@ public class AdminMenu extends Menu {
                 case NONE:
                     break;
             }
+            chunk.removePluginChunkTicket(plugin);
             movingDealers.remove(dealerId); // Ensure cleanup only occurs once
         }
     }
