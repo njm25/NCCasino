@@ -175,7 +175,7 @@ public class AnimationMessage extends DealerInventory {
                     stopAnimation(player);
                     stopAnimation(player);
                     if(SoundHelper.getSoundSafely("item.chorus_fruit.teleport",player)!=null)player.playSound(player.getLocation(), Sound.ITEM_CHORUS_FRUIT_TELEPORT, SoundCategory.MASTER,1.0f, 1.0f); 
-                    mce.removePlayerFromAllChannels(player);
+                    stopIntroSound(player);
                     Bukkit.getScheduler().cancelTask(taskId[0]);
                     animationTasks.remove(playerUUID);
                     if (!animationStopped.get(playerUUID)) {
@@ -187,6 +187,16 @@ public class AnimationMessage extends DealerInventory {
 
         animationTasks.put(playerUUID, taskId[0]);
     }
+    /**
+     * Silences the intro and stops the sound engine. The engine starts an
+     * every-tick timer when it is built and only shutdown() ends it, so an
+     * intro that skipped this left one timer running until the plugin stopped.
+     */
+    private void stopIntroSound(Player player) {
+        mce.removePlayerFromAllChannels(player);
+        mce.shutdown();
+    }
+
     private void stopAnimation(Player player) {
         UUID playerUUID = player.getUniqueId();
 
@@ -223,7 +233,7 @@ public class AnimationMessage extends DealerInventory {
             if(SoundHelper.getSoundSafely("item.chorus_fruit.teleport",player) != null) {
                 player.playSound(player.getLocation(), Sound.ITEM_CHORUS_FRUIT_TELEPORT, SoundCategory.MASTER, 1.0f, 1.0f);
             }
-            mce.removePlayerFromAllChannels(player);
+            stopIntroSound(player);
         }
     }
 
@@ -236,7 +246,7 @@ public class AnimationMessage extends DealerInventory {
         if (event.getPlayer() instanceof Player ) {
             closedManually=true;
             stopAnimation(player);
-            mce.removePlayerFromAllChannels(player);
+            stopIntroSound(player);
         }
     }
 
