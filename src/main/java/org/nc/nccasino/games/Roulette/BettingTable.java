@@ -128,7 +128,11 @@ public class BettingTable extends DealerInventory {
         updateAllLore();
         
         // Force update inventory again after setting everything
-        Bukkit.getPlayer(playerId).updateInventory();
+        // The repaint is also scheduled after a result; the player may have quit by then.
+        Player viewer = Bukkit.getPlayer(playerId);
+        if (viewer != null) {
+            viewer.updateInventory();
+        }
     }
     
     private void setupPageTwo() {
@@ -146,7 +150,11 @@ public class BettingTable extends DealerInventory {
         updateAllLore();
         
         // Force update inventory again after setting everything
-        Bukkit.getPlayer(playerId).updateInventory();
+        // The repaint is also scheduled after a result; the player may have quit by then.
+        Player viewer = Bukkit.getPlayer(playerId);
+        if (viewer != null) {
+            viewer.updateInventory();
+        }
     }
     
     // Create a separate method for updating the clock item
