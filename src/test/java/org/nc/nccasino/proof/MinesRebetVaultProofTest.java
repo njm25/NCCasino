@@ -1,6 +1,7 @@
 package org.nc.nccasino.proof;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 import java.lang.reflect.Field;
@@ -74,8 +75,9 @@ class MinesRebetVaultProofTest {
     void rebetLoopWithNoPicksCreatesMoney() throws Exception {
         click(ALL_IN);
         click(ALL_IN);
-        assertEquals(0.0, balance(), "precondition: two All Ins take the whole 3,000,000,000");
-        assertEquals(START, stake(), "precondition: the table records a 3,000,000,000 stake");
+        // The fix caps the total stake at Integer.MAX_VALUE, so two All Ins no longer stake all 3,000,000,000.
+        assertTrue(stake() > 0, "precondition: the All Ins staked something");
+        assertEquals(START - balance(), stake(), "precondition: the table records exactly what the All Ins took");
 
         click(REBET);
         assertEquals(Material.GREEN_WOOL, table.getInventory().getItem(REBET).getType(), "precondition: Rebet is on");
@@ -107,8 +109,9 @@ class MinesRebetVaultProofTest {
     void undoAllRefundsOnlyIntMaxOfALargerStake() throws Exception {
         click(ALL_IN);
         click(ALL_IN);
-        assertEquals(0.0, balance(), "precondition: two All Ins take the whole 3,000,000,000");
-        assertEquals(START, stake(), "precondition: the table records a 3,000,000,000 stake");
+        // The fix caps the total stake at Integer.MAX_VALUE, so two All Ins no longer stake all 3,000,000,000.
+        assertTrue(stake() > 0, "precondition: the All Ins staked something");
+        assertEquals(START - balance(), stake(), "precondition: the table records exactly what the All Ins took");
 
         click(UNDO_ALL);
         assertEquals(0.0, stake(), "precondition: Undo All cleared the stake");

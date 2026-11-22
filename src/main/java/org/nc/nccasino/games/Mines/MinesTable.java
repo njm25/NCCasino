@@ -577,6 +577,9 @@ public class MinesTable extends DealerInventory implements TerminableSession {
                                   .mapToInt(ItemStack::getAmount).sum();
                 }
             }
+            // The total stake stops at the int limit: All In takes only what still fits.
+            boolean stakeFull = count > 0 && stakeRoom() <= 0;
+            count = Math.min(count, stakeRoom());
             if (count <= 0) {
                 switch(plugin.getPreferences(player.getUniqueId()).getMessageSetting()){
                     case STANDARD:{
@@ -584,7 +587,9 @@ public class MinesTable extends DealerInventory implements TerminableSession {
                         break;}
                     case VERBOSE:{
                         player.sendMessage(
-                            currencyMode == org.nc.nccasino.currency.CurrencyMode.VAULT
+                            stakeFull
+                                ? text("mines.invalid-action")
+                                : currencyMode == org.nc.nccasino.currency.CurrencyMode.VAULT
                                 ? text("mines.no-funds")
                                 : text(
                                     "mines.no-currency",
@@ -677,6 +682,15 @@ public class MinesTable extends DealerInventory implements TerminableSession {
         
             // Ensure the player has selected a valid wager
             if (wagerAmount > 0) {
+                // The total stake stops at the int limit: a bet that would pass it is refused whole.
+                if (wagerAmount > stakeRoom()) {
+                    if (plugin.getPreferences(player.getUniqueId()).getMessageSetting() != org.nc.nccasino.helpers.Preferences.MessageSetting.NONE) {
+                        player.sendMessage(text("mines.invalid-action"));
+                    }
+                    if (SoundHelper.getSoundSafely("entity.villager.no", player) != null)
+                        player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, SoundCategory.MASTER, 1.0f, 1.0f);
+                    return;
+                }
                 int units = org.nc.nccasino.currency.MoneyHelper.toWagerUnits(wagerAmount);
                 boolean canBet = usedHeldItem || (units > 0 && hasEnoughCurrency(player, units));
         
@@ -1621,11 +1635,14 @@ public class MinesTable extends DealerInventory implements TerminableSession {
 
         // Handle rebet logic
         if (rebetEnabled && previousWager > 0) {
-            if (hasEnoughCurrency(player, (int) previousWager)) {
+            // Rebet charges whole units through an int. A stake that does not fit (0 here)
+            // is refused: charging the int part and recording all of it created money.
+            int rebetUnits = MoneyHelper.toWagerUnits(previousWager);
+            if (rebetUnits > 0 && hasEnoughCurrency(player, rebetUnits)) {
                 // Check if the player still has the MinesTable open before deducting the bet
                 InventoryView openInventory = player.getOpenInventory();
                 if (isRebetDebitAllowed(closeFlag, openInventory == null ? null : openInventory.getTopInventory().getHolder(), this)) {
-                    boolean removed = removeWagerFromInventory(player, (int) previousWager);
+                    boolean removed = removeWagerFromInventory(player, rebetUnits);
 					if (!removed) {
 						return;
 					}
@@ -1724,6 +1741,15 @@ public class MinesTable extends DealerInventory implements TerminableSession {
         }
     }
 
+    /**
+     * How much more may be staked. Stakes are charged and refunded through int
+     * amounts, so the total in betStack never passes the int limit.
+     */
+    private int stakeRoom() {
+        double total = betStack.stream().mapToDouble(Double::doubleValue).sum();
+        return (int) Math.max(0.0, Integer.MAX_VALUE - total);
+    }
+
     private boolean hasEnoughCurrency(Player player, int amount) {
         if (amount == 0) return true; // Allow zero wager
 
@@ -1773,6 +1799,13 @@ public class MinesTable extends DealerInventory implements TerminableSession {
         double totalBet=0;
         for(double t:betStack){
             totalBet+=t;
+        }
+        if (totalBet > Integer.MAX_VALUE) {
+            // (int) totalBet would stop at the int limit and lose the rest: refund bet by bet.
+            for (double bet : betStack) {
+                refundBet(player, (int) bet);
+            }
+            return;
         }
         refundBet(player, (int) totalBet);
     }
