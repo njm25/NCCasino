@@ -391,6 +391,24 @@ public final class CitizensDealerSupport {
         return dealerId != null ? dealerId : retainedId;
     }
 
+    /**
+     * Whether the dealer bound to {@code npc} has players at its table right
+     * now. Their table outlives the NPC's death the way it outlives a chunk
+     * unload (see {@link #restoreOnSpawn}): otherwise killing a dealer that was
+     * made vulnerable ends the round for everyone seated at it.
+     */
+    static boolean hasPlayersMidGame(NPC npc) {
+        String rawId = readNpcString(npc, META_DEALER_ID);
+        if (rawId == null) {
+            return false;
+        }
+        try {
+            return org.nc.nccasino.entities.DealerInventory.hasPlayersMidGame(UUID.fromString(rawId));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     /** Drops the current game and body when Citizens temporarily despawns an NPC. */
     static void detachOnDespawn(NPC npc) {
         if (plugin == null) {

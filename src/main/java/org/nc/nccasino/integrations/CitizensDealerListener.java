@@ -113,6 +113,15 @@ public final class CitizensDealerListener implements Listener {
             case PENDING_RESPAWN:
             case RELOAD:
                 return;
+            case DEATH:
+                // The body died, not the dealer: a table with players at it
+                // plays on, and is rebuilt once they are done and the NPC is
+                // spawned again (restoreOnSpawn).
+                if (CitizensDealerSupport.hasPlayersMidGame(event.getNPC())) {
+                    return;
+                }
+                CitizensDealerSupport.detachOnDespawn(event.getNPC());
+                return;
             default:
                 CitizensDealerSupport.detachOnDespawn(event.getNPC());
         }
