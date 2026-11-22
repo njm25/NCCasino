@@ -162,6 +162,14 @@ class UnsettledRemainderTest {
             assertTrue(pendingFile.delete());
         }
         assertTrue(pendingFile.mkdirs());
+        // The journal that now takes a failed write must be unwritable too.
+        File journal = new File(tempDir.toFile(), "data/pending-payouts-journal.yml");
+        if (journal.isFile()) {
+            assertTrue(journal.delete());
+        }
+        if (!journal.isDirectory()) {
+            assertTrue(new File(journal, "block").mkdirs());
+        }
 
         assertFalse(UnsettledPayouts.retain(plugin, playerId, "Mines", "mines-a",
             CurrencyMode.STANDARD, "EMERALD", "Casino Token", 4_200L),

@@ -416,8 +416,12 @@ public class PendingPayoutStore {
     /**
      * Records a new pending payout. It is kept in memory even when the disk
      * write fails, and then goes to the journal and is retried (see the class
-     * comment), so {@code true} means the player is owed it from now on.
-     * Returns {@code false} only for an id collision with a different record.
+     * comment).
+     *
+     * @return whether the record is on disk, in the main file or the journal.
+     *     {@code false} for an id collision, or when neither file could be
+     *     written: the record is then still owed this session and retried,
+     *     but would not survive a restart yet.
      */
     public synchronized boolean addPendingPayout(PendingPayout payout) {
         PendingPayout existing = byId.get(payout.id());
@@ -436,11 +440,12 @@ public class PendingPayoutStore {
         indexAdd(payout);
         unsavedRecords.add(payout.id());
         journalCurrent = false;
-        if (!save()) {
-            plugin.getLogger().severe("[NCCasino] Could not save pending payout " + describe(payout)
-                + " to pending-payouts.yml. " + whereKept());
+        if (save()) {
+            return true;
         }
-        return true;
+        plugin.getLogger().severe("[NCCasino] Could not save pending payout " + describe(payout)
+            + " to pending-payouts.yml. " + whereKept());
+        return journalCurrent;
     }
 
     public synchronized List<PendingPayout> getPending(UUID playerId) {

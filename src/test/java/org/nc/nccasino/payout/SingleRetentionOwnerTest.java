@@ -97,6 +97,14 @@ class SingleRetentionOwnerTest {
         if (!f.isDirectory()) {
             assertTrue(f.mkdirs());
         }
+        // The journal that now takes a failed write must be unwritable too.
+        File journal = new File(tempDir.toFile(), "data/pending-payouts-journal.yml");
+        if (journal.isFile()) {
+            assertTrue(journal.delete());
+        }
+        if (!journal.isDirectory()) {
+            assertTrue(new File(journal, "block").mkdirs());
+        }
     }
 
     private PayoutDisposition settle(OverflowTestSupport.Fixture fixture, long amount, String context) {

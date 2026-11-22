@@ -333,7 +333,9 @@ class PendingPayoutStoreTest {
         UUID playerId = UUID.randomUUID();
         PendingPayoutStore store = new PendingPayoutStore(plugin);
 
-        assertTrue(store.addPendingPayout(payout(playerId, UUID.randomUUID(), 10)));
+        // Neither pending-payouts.yml nor the journal can be written here, so
+        // the store reports it as not durable, but the player is still owed it.
+        assertFalse(store.addPendingPayout(payout(playerId, UUID.randomUUID(), 10)));
         assertTrue(store.hasPending(playerId));
         assertFalse(store.flush());
     }
