@@ -931,7 +931,7 @@ public class BlackjackMenu extends Menu {
             }
             if (parsed.isEmpty()) {
                 denyAction(player, text("blackjack-settings.invalid-max-hands"));
-                endEditSession(player);
+                endEditSessionKeepingTable();
                 return;
             }
             String toStore = parsed.get();
@@ -982,13 +982,23 @@ public class BlackjackMenu extends Menu {
      * invalid input, <em>and</em> a missing dealer alike -- never leaving
      * the player stuck occupied or holding a stale listener/menu reference
      * just because one input was rejected. Must run on the main thread.
+     * A rejected value ends through {@link #endEditSessionKeepingTable}.
      */
     private void endEditSession(Player player) {
-        // Also on invalid input: a leftover localMob keeps AdminMenu
-        // "occupied", so the next settings visit's delayed close cleanup
-        // deletes that AdminMenu and wipes the new prompt's edit state.
-        AdminMenu.localMob.remove(ownerId);
         plugin.deleteAssociatedInventories(dealer);
+        endEditSessionKeepingTable();
+    }
+
+    /**
+     * Ends the edit session for a value that was rejected. Nothing was
+     * saved, so the dealer's table is left exactly as it is: tearing it
+     * down here ended (and refunded) a round in play over a typo.
+     */
+    private void endEditSessionKeepingTable() {
+        // A leftover localMob keeps AdminMenu "occupied", so the next
+        // settings visit's delayed close cleanup deletes that AdminMenu and
+        // wipes the new prompt's edit state.
+        AdminMenu.localMob.remove(ownerId);
         cleanup();
     }
 
@@ -1009,7 +1019,7 @@ public class BlackjackMenu extends Menu {
                     return;
                 }
                 denyAction(player, text("blackjack-settings.valid-positive-integer"));
-                endEditSession(player);
+                endEditSessionKeepingTable();
             });
             return;
         }
@@ -1031,14 +1041,14 @@ public class BlackjackMenu extends Menu {
             }
             if (parsedValue == null) {
                 denyAction(player, text("blackjack-settings.invalid-number-format"));
-                endEditSession(player);
+                endEditSessionKeepingTable();
                 return;
             }
             long numericValue = parsedValue;
 
             if (numericValue < min || numericValue > max) {
                 denyAction(player, text("blackjack-settings.number-range", "min", min, "max", max));
-                endEditSession(player);
+                endEditSessionKeepingTable();
                 return;
             }
 
