@@ -14,11 +14,15 @@ import org.nc.nccasino.currency.MoneyHelper;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Level;
@@ -30,26 +34,54 @@ import java.util.logging.Level;
  * message preference). Survives server restarts between when a
  * disconnected player's outcome is calculated and when they reconnect.
  *
- * <p>Write ordering is deliberate throughout:
+ * <p>Memory is the truth while the server runs; a failed disk write never
+ * changes what is owed:
  * <ul>
- *   <li>{@link #addPendingPayout} only reports success once the record is
- *       actually written to disk — callers must not clear their in-memory
- *       game state unless this returns {@code true}, so a failed write
- *       never silently drops a payout.</li>
- *   <li>{@link #attemptDeliver} only removes a record (and persists that
- *       removal) after the actual currency deposit succeeds — a failed
- *       deposit leaves the record pending for a later retry rather than
- *       losing it.</li>
+ *   <li>{@link #addPendingPayout} keeps the record even if it cannot be
+ *       written, so a caller that is told {@code true} can clear its own
+ *       game state.</li>
+ *   <li>{@link #attemptDeliver} only removes a record after the actual
+ *       currency deposit succeeds — a failed deposit leaves the record
+ *       pending for a later retry rather than losing it.</li>
+ *   <li>Whatever {@code pending-payouts.yml} does not show yet (records owed,
+ *       and records already delivered) is written to
+ *       {@code pending-payouts-journal.yml} instead and applied on top of the
+ *       main file at the next start, so a restart neither forgets a debt nor
+ *       pays a delivered one again. Every later write, {@link #flush} and
+ *       {@link #shutdown} retry the main file; the journal is deleted once
+ *       the main file is current.</li>
  * </ul>
+ *
+ * <p>Not covered: a crash between a deposit and the write that records it,
+ * and a disk that accepts neither file until the server stops (those debts
+ * and deliveries are logged in full for manual settlement).
  */
 public class PendingPayoutStore {
 
+    /** In the main file: the id of the last journal whose changes that file already contains. */
+    private static final String JOURNAL_APPLIED = "journal-applied";
+    private static final String JOURNAL_ID = "journal-id";
+    private static final String JOURNAL_DELIVERED = "delivered";
+
     private final Nccasino plugin;
     private final File file;
+    private final File journalFile;
     /** Guards the file against being rebuilt over unreadable or skipped data. */
     private StoreFile storeFile;
+    private StoreFile journalStore;
     private final Map<UUID, PendingPayout> byId = new LinkedHashMap<>();
     private final Map<UUID, List<PendingPayout>> byPlayer = new HashMap<>();
+    /** Records in memory that the main file does not show as they are now (new, or reduced). */
+    private final Set<UUID> unsavedRecords = new LinkedHashSet<>();
+    /** Records already delivered that the main file may still show as owed. */
+    private final Set<UUID> unsavedDeliveries = new LinkedHashSet<>();
+    /** Id of the journal file on disk; {@code null} if there is none that this store wrote or applied. */
+    private String journalIdOnDisk;
+    private String appliedJournalId;
+    /** Whether the journal on disk holds exactly the two unsaved sets. */
+    private boolean journalCurrent;
+    private boolean saveFailing;
+    private boolean journalFailing;
 
     public PendingPayoutStore(Nccasino plugin) {
         this.plugin = plugin;
@@ -59,6 +91,7 @@ public class PendingPayoutStore {
             dataFolder.mkdirs();
         }
         this.file = new File(dataFolder, "pending-payouts.yml");
+        this.journalFile = new File(dataFolder, "pending-payouts-journal.yml");
 
         load();
     }
@@ -66,40 +99,136 @@ public class PendingPayoutStore {
     private synchronized void load() {
         byId.clear();
         byPlayer.clear();
+        unsavedRecords.clear();
+        unsavedDeliveries.clear();
 
-        if (!file.exists()) {
-            return;
-        }
-
-        FileConfiguration config = storeFile().load();
-        ConfigurationSection section = config.getConfigurationSection("payouts");
-        if (section == null) {
-            return;
-        }
-
-        for (String idKey : section.getKeys(false)) {
-            try {
-                UUID id = UUID.fromString(idKey);
-                UUID playerId = UUID.fromString(section.getString(idKey + ".player"));
-                String gameType = section.getString(idKey + ".game-type", "");
-                String dealer = section.getString(idKey + ".dealer", null);
-                CurrencyMode mode = CurrencyMode.valueOf(section.getString(idKey + ".currency-mode", "STANDARD"));
-                String material = section.getString(idKey + ".currency-material", null);
-                String currencyName = section.getString(idKey + ".currency-name", "");
-                double amount = section.getDouble(idKey + ".amount", 0);
-                long createdAt = section.getLong(idKey + ".created-at", System.currentTimeMillis());
-                String context = section.getString(idKey + ".context", "");
-
-                PendingPayout payout = new PendingPayout(
-                    id, playerId, gameType, dealer, mode, material, currencyName, amount, createdAt, context);
-                indexAdd(payout);
-            } catch (IllegalArgumentException | NullPointerException e) {
-                plugin.getLogger().log(Level.WARNING,
-                    "[NCCasino] Skipping malformed pending payout record '" + idKey
-                        + "' in pending-payouts.yml; it is kept under 'unloaded'", e);
-                storeFile().preserve("payouts." + idKey);
+        if (file.exists()) {
+            FileConfiguration config = storeFile().load();
+            appliedJournalId = config.getString(JOURNAL_APPLIED);
+            ConfigurationSection section = config.getConfigurationSection("payouts");
+            if (section != null) {
+                for (String idKey : section.getKeys(false)) {
+                    try {
+                        indexAdd(readRecord(section, idKey));
+                    } catch (IllegalArgumentException | NullPointerException e) {
+                        plugin.getLogger().log(Level.WARNING,
+                            "[NCCasino] Skipping malformed pending payout record '" + idKey
+                                + "' in pending-payouts.yml; it is kept under 'unloaded'", e);
+                        storeFile().preserve("payouts." + idKey);
+                    }
+                }
             }
         }
+
+        loadJournal();
+    }
+
+    /**
+     * Applies what an earlier run could not write to the main file, then
+     * tries to write it there now.
+     */
+    private void loadJournal() {
+        if (!journalFile.exists()) {
+            return;
+        }
+        FileConfiguration journal = journalStore().load();
+        if (journalStore().isReadOnly()) {
+            // StoreFile has logged it and copied it aside; it is left for the administrator.
+            return;
+        }
+        journalIdOnDisk = journal.getString(JOURNAL_ID, "");
+        if (journalIdOnDisk.equals(appliedJournalId)) {
+            // The main file already contains these changes; only the delete
+            // after that save failed. Applying them again could re-add a
+            // payout that has been delivered since.
+            discardJournal();
+            return;
+        }
+
+        boolean skipped = false;
+        ConfigurationSection section = journal.getConfigurationSection("payouts");
+        if (section != null) {
+            for (String idKey : section.getKeys(false)) {
+                try {
+                    PendingPayout payout = readRecord(section, idKey);
+                    PendingPayout saved = byId.get(payout.id());
+                    if (saved != null) {
+                        indexRemove(saved);
+                    }
+                    indexAdd(payout);
+                    unsavedRecords.add(payout.id());
+                } catch (IllegalArgumentException | NullPointerException e) {
+                    skipped = true;
+                    plugin.getLogger().log(Level.SEVERE, "[NCCasino] Skipping malformed pending payout record '"
+                        + idKey + "' in " + journalFile.getName(), e);
+                }
+            }
+        }
+        for (String idKey : journal.getStringList(JOURNAL_DELIVERED)) {
+            try {
+                UUID id = UUID.fromString(idKey);
+                PendingPayout saved = byId.get(id);
+                if (saved != null) {
+                    indexRemove(saved);
+                }
+                unsavedRecords.remove(id);
+                unsavedDeliveries.add(id);
+            } catch (IllegalArgumentException e) {
+                skipped = true;
+                plugin.getLogger().log(Level.SEVERE, "[NCCasino] Skipping malformed delivered payout id '"
+                    + idKey + "' in " + journalFile.getName(), e);
+            }
+        }
+        if (skipped) {
+            keepJournalCopy();
+        }
+        journalCurrent = true;
+        plugin.getLogger().warning("[NCCasino] Applied " + unsavedRecords.size() + " owed and "
+            + unsavedDeliveries.size() + " delivered pending payout(s) from " + journalFile.getName()
+            + " that an earlier run could not save to pending-payouts.yml.");
+        save();
+    }
+
+    /** The journal is deleted once applied, so entries that could not be read are kept in a copy first. */
+    private void keepJournalCopy() {
+        File copy = new File(journalFile.getParentFile(),
+            journalFile.getName() + ".skipped-" + System.currentTimeMillis());
+        try {
+            Files.copy(journalFile.toPath(), copy.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            plugin.getLogger().severe("[NCCasino] " + journalFile.getName() + " had entries that could not be read;"
+                + " a copy was saved as " + copy.getName() + ".");
+        } catch (IOException e) {
+            plugin.getLogger().log(Level.SEVERE, "[NCCasino] Could not copy " + journalFile.getName() + " aside.", e);
+        }
+    }
+
+    private static PendingPayout readRecord(ConfigurationSection section, String idKey) {
+        UUID id = UUID.fromString(idKey);
+        UUID playerId = UUID.fromString(section.getString(idKey + ".player"));
+        String gameType = section.getString(idKey + ".game-type", "");
+        String dealer = section.getString(idKey + ".dealer", null);
+        CurrencyMode mode = CurrencyMode.valueOf(section.getString(idKey + ".currency-mode", "STANDARD"));
+        String material = section.getString(idKey + ".currency-material", null);
+        String currencyName = section.getString(idKey + ".currency-name", "");
+        double amount = section.getDouble(idKey + ".amount", 0);
+        long createdAt = section.getLong(idKey + ".created-at", System.currentTimeMillis());
+        String context = section.getString(idKey + ".context", "");
+
+        return new PendingPayout(
+            id, playerId, gameType, dealer, mode, material, currencyName, amount, createdAt, context);
+    }
+
+    private static void writeRecord(FileConfiguration config, PendingPayout payout) {
+        String base = "payouts." + payout.id();
+        config.set(base + ".player", payout.playerId().toString());
+        config.set(base + ".game-type", payout.gameType());
+        config.set(base + ".dealer", payout.dealerInternalName());
+        config.set(base + ".currency-mode", payout.currencyMode().name());
+        config.set(base + ".currency-material", payout.currencyMaterial());
+        config.set(base + ".currency-name", payout.currencyName());
+        config.set(base + ".amount", payout.amount());
+        config.set(base + ".created-at", payout.createdAtEpochMillis());
+        config.set(base + ".context", payout.context());
     }
 
     private StoreFile storeFile() {
@@ -109,26 +238,162 @@ public class PendingPayoutStore {
         return storeFile;
     }
 
-    private synchronized boolean persist() {
+    private StoreFile journalStore() {
+        if (journalStore == null) {
+            journalStore = new StoreFile(journalFile, plugin != null ? plugin.getLogger() : null);
+        }
+        return journalStore;
+    }
+
+    /**
+     * Writes the main file from memory. It is rebuilt whole from
+     * {@code byId}, so a retry cannot write a record twice.
+     */
+    private boolean persist() {
         FileConfiguration config = new YamlConfiguration();
+        String applied = journalIdOnDisk != null ? journalIdOnDisk : appliedJournalId;
+        if (applied != null) {
+            config.set(JOURNAL_APPLIED, applied);
+        }
         for (PendingPayout payout : byId.values()) {
-            String base = "payouts." + payout.id();
-            config.set(base + ".player", payout.playerId().toString());
-            config.set(base + ".game-type", payout.gameType());
-            config.set(base + ".dealer", payout.dealerInternalName());
-            config.set(base + ".currency-mode", payout.currencyMode().name());
-            config.set(base + ".currency-material", payout.currencyMaterial());
-            config.set(base + ".currency-name", payout.currencyName());
-            config.set(base + ".amount", payout.amount());
-            config.set(base + ".created-at", payout.createdAtEpochMillis());
-            config.set(base + ".context", payout.context());
+            writeRecord(config, payout);
         }
 
         try {
-            return storeFile().save(config);
+            if (!storeFile().save(config)) {
+                return false;
+            }
         } catch (IOException e) {
-            plugin.getLogger().log(Level.SEVERE, "[NCCasino] Failed to save pending-payouts.yml", e);
+            // Saves are retried every minute while the disk is broken; one stack trace per outage is enough.
+            if (!saveFailing) {
+                plugin.getLogger().log(Level.SEVERE, "[NCCasino] Failed to save pending-payouts.yml", e);
+            }
+            saveFailing = true;
             return false;
+        }
+        appliedJournalId = applied;
+        if (saveFailing) {
+            saveFailing = false;
+            plugin.getLogger().info("[NCCasino] pending-payouts.yml can be saved again.");
+        }
+        return true;
+    }
+
+    /**
+     * Writes memory to the main file or, if that fails, what the main file is
+     * missing to the journal. The caller has already put its change in
+     * {@code unsavedRecords} / {@code unsavedDeliveries}.
+     *
+     * @return whether the main file is current
+     */
+    private boolean save() {
+        if (persist()) {
+            unsavedRecords.clear();
+            unsavedDeliveries.clear();
+            discardJournal();
+            return true;
+        }
+        if (!journalCurrent) {
+            writeJournal();
+        }
+        return false;
+    }
+
+    private void writeJournal() {
+        FileConfiguration config = new YamlConfiguration();
+        // A new id on every write: the main file names the journal it has taken in by this id.
+        String id = UUID.randomUUID().toString();
+        config.set(JOURNAL_ID, id);
+        for (UUID recordId : unsavedRecords) {
+            PendingPayout payout = byId.get(recordId);
+            if (payout != null) {
+                writeRecord(config, payout);
+            }
+        }
+        List<String> delivered = new ArrayList<>();
+        for (UUID deliveredId : unsavedDeliveries) {
+            delivered.add(deliveredId.toString());
+        }
+        config.set(JOURNAL_DELIVERED, delivered);
+
+        try {
+            if (journalStore().save(config)) {
+                journalIdOnDisk = id;
+                journalCurrent = true;
+                journalFailing = false;
+            }
+        } catch (IOException e) {
+            if (!journalFailing) {
+                plugin.getLogger().log(Level.SEVERE, "[NCCasino] Failed to save " + journalFile.getName(), e);
+            }
+            journalFailing = true;
+        }
+    }
+
+    /**
+     * Deletes a journal the main file has taken in. A failed delete is
+     * harmless: the main file names that journal as applied.
+     */
+    private void discardJournal() {
+        journalCurrent = false;
+        if (journalIdOnDisk != null && (!journalFile.exists() || journalFile.delete())) {
+            journalIdOnDisk = null;
+        }
+    }
+
+    private String whereKept() {
+        return journalCurrent
+            ? "It is kept in " + journalFile.getName() + " and in memory until pending-payouts.yml can be saved."
+            : "It is held in memory only and is saved as soon as the disk allows.";
+    }
+
+    private static String describe(PendingPayout payout) {
+        return payout.id() + " (" + payout.amount() + " " + payout.currencyName() + " [" + payout.currencyMode()
+            + (payout.currencyMaterial() != null ? " " + payout.currencyMaterial() : "") + "] owed to "
+            + payout.playerId() + ", " + payout.gameType() + " at " + payout.dealerInternalName() + ")";
+    }
+
+    /**
+     * Tries again to save what an earlier failed write left unsaved. Cheap
+     * when there is nothing to do.
+     *
+     * @return whether pending-payouts.yml now matches memory
+     */
+    public synchronized boolean flush() {
+        if (unsavedRecords.isEmpty() && unsavedDeliveries.isEmpty()) {
+            // Nothing unsaved; at most a journal file whose delete failed earlier.
+            discardJournal();
+            return true;
+        }
+        return save();
+    }
+
+    /**
+     * The last save attempt, at plugin disable. Whatever is then in neither
+     * file is logged in full, because only the log is left to settle it from.
+     */
+    public synchronized void shutdown() {
+        if (flush()) {
+            return;
+        }
+        if (journalCurrent) {
+            plugin.getLogger().warning("[NCCasino] pending-payouts.yml could not be saved at shutdown; "
+                + unsavedRecords.size() + " owed and " + unsavedDeliveries.size()
+                + " delivered pending payout(s) are in " + journalFile.getName()
+                + " and are applied at the next start.");
+            return;
+        }
+        plugin.getLogger().severe("[NCCasino] Pending payouts could not be saved at shutdown, neither to"
+            + " pending-payouts.yml nor to " + journalFile.getName() + ". Settle the following by hand against"
+            + " both files before the next start:");
+        for (UUID id : unsavedRecords) {
+            PendingPayout payout = byId.get(id);
+            if (payout != null) {
+                plugin.getLogger().severe("[NCCasino]   owed, not saved: " + describe(payout));
+            }
+        }
+        for (UUID id : unsavedDeliveries) {
+            plugin.getLogger().severe("[NCCasino]   already delivered, removal not saved (would be paid again): " + id);
         }
     }
 
@@ -149,9 +414,10 @@ public class PendingPayoutStore {
     }
 
     /**
-     * Durably persists a new pending payout. Only returns {@code true} if
-     * the write to disk succeeded; on failure the in-memory addition is
-     * rolled back so the store's state matches what is actually on disk.
+     * Records a new pending payout. It is kept in memory even when the disk
+     * write fails, and then goes to the journal and is retried (see the class
+     * comment), so {@code true} means the player is owed it from now on.
+     * Returns {@code false} only for an id collision with a different record.
      */
     public synchronized boolean addPendingPayout(PendingPayout payout) {
         PendingPayout existing = byId.get(payout.id());
@@ -168,20 +434,13 @@ public class PendingPayoutStore {
         }
 
         indexAdd(payout);
-
-        boolean ok = persist();
-        if (!ok && storeFile().isReadOnly()) {
-            // The file on disk could not be read and must not be overwritten
-            // (StoreFile says so once). Keep what is owed in memory for this
-            // session, where join delivery can still pay it, instead of losing it.
-            plugin.getLogger().severe("[NCCasino] pending-payouts.yml is unreadable; payout " + payout.id()
-                + " of " + payout.amount() + " for " + payout.playerId() + " is held in memory only until the file is fixed.");
-            return true;
+        unsavedRecords.add(payout.id());
+        journalCurrent = false;
+        if (!save()) {
+            plugin.getLogger().severe("[NCCasino] Could not save pending payout " + describe(payout)
+                + " to pending-payouts.yml. " + whereKept());
         }
-        if (!ok) {
-            indexRemove(payout);
-        }
-        return ok;
+        return true;
     }
 
     public synchronized List<PendingPayout> getPending(UUID playerId) {
@@ -195,17 +454,12 @@ public class PendingPayoutStore {
 
     /**
      * Removes a record whose payout has ALREADY been delivered (the
-     * currency has already moved) and persists the removal. Idempotent: if
-     * the record is already gone, this is a harmless no-op.
+     * currency has already moved). Idempotent: if the record is already
+     * gone, this is a harmless no-op.
      *
-     * <p>Unlike a normal removal, this deliberately never rolls back the
-     * in-memory removal on a persist failure. By the time this is called
-     * the player has already been paid — re-adding the record so it looks
-     * pending again would make the next {@link #attemptDeliver} call pay
-     * them a second time, which is strictly worse than the alternative: a
-     * stale, already-delivered record surviving on disk that needs manual
-     * cleanup (logged loudly below) but can never cause a duplicate
-     * payment from this running instance.
+     * <p>The in-memory removal is never rolled back: the player has been
+     * paid. If the main file cannot be written, the delivered id goes to the
+     * journal so the next start does not pay the record again.
      */
     private synchronized void markDelivered(UUID payoutId) {
         PendingPayout removed = byId.get(payoutId);
@@ -214,12 +468,16 @@ public class PendingPayoutStore {
         }
 
         indexRemove(removed);
+        unsavedRecords.remove(payoutId);
+        unsavedDeliveries.add(payoutId);
+        journalCurrent = false;
 
-        if (!persist()) {
+        if (!save()) {
             plugin.getLogger().log(Level.SEVERE, "[NCCasino] Delivered pending payout " + payoutId
-                + " to " + removed.playerId() + " but failed to persist its removal from disk. "
-                + "The record may still be present in pending-payouts.yml and should be removed "
-                + "manually to avoid a duplicate payout on a future server restart.");
+                + " to " + removed.playerId() + " but could not save its removal to pending-payouts.yml. "
+                + (journalCurrent
+                    ? "The delivery is recorded in " + journalFile.getName() + ", so it is not paid again after a restart."
+                    : "Nor could it be recorded in " + journalFile.getName() + "; it is retried, and logged in full at shutdown if it still fails."));
         }
     }
 
@@ -298,12 +556,13 @@ public class PendingPayoutStore {
 
         indexRemove(existing);
         indexAdd(reduced);
+        unsavedRecords.add(reduced.id());
+        journalCurrent = false;
 
-        if (!persist()) {
+        if (!save()) {
             plugin.getLogger().severe("[NCCasino] Delivered part of pending payout " + original.id()
-                + " to " + original.playerId() + " but failed to persist the reduced remainder ("
-                + remainingAmount + "). pending-payouts.yml may still show the original amount and should be"
-                + " reconciled manually to avoid paying the delivered portion twice.");
+                + " to " + original.playerId() + " but could not save the reduced remainder ("
+                + remainingAmount + ") to pending-payouts.yml. " + whereKept());
         }
         return reduced;
     }

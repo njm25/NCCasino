@@ -325,14 +325,17 @@ class PendingPayoutStoreTest {
     }
 
     @Test
-    void failedDiskWriteRollsBackInMemoryAddition() throws Exception {
+    void failedDiskWriteKeepsThePayoutOwedInMemory() throws Exception {
+        // Was failedDiskWriteRollsBackInMemoryAddition: a failed write used to
+        // drop the debt (P4/B12). It is now kept and retried.
         File blockedDataFolder = Files.createFile(tempDir.resolve("not-a-directory")).toFile();
         when(plugin.getDataFolder()).thenReturn(blockedDataFolder);
         UUID playerId = UUID.randomUUID();
         PendingPayoutStore store = new PendingPayoutStore(plugin);
 
-        assertFalse(store.addPendingPayout(payout(playerId, UUID.randomUUID(), 10)));
-        assertFalse(store.hasPending(playerId));
+        assertTrue(store.addPendingPayout(payout(playerId, UUID.randomUUID(), 10)));
+        assertTrue(store.hasPending(playerId));
+        assertFalse(store.flush());
     }
 
     private Player player(UUID playerId) {

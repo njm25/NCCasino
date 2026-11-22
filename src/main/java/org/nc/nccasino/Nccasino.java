@@ -151,6 +151,9 @@ public final class Nccasino extends JavaPlugin implements Listener {
             overflowBankReminder.stop();
         }
         CitizensDealerSupport.shutdown();
+        if (pendingPayoutStore != null) {
+            pendingPayoutStore.shutdown();
+        }
         savePreferences();
         // bStats' timer thread holds this plugin; left running, every /reload
         // keeps the old instance (and everything it loaded) alive.
@@ -303,6 +306,8 @@ public final class Nccasino extends JavaPlugin implements Listener {
 
         // Durable pending-payout storage (delivered on join once wired up)
         pendingPayoutStore = new PendingPayoutStore(this);
+        // Retries a pending-payouts.yml write that failed (cheap when nothing is unsaved).
+        Bukkit.getScheduler().runTaskTimer(this, pendingPayoutStore::flush, 1200L, 1200L);
 
         // Overflow banking: already-won item money waiting only for physical
         // space. Constructed before any listener so nothing can pay out
