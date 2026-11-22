@@ -1647,6 +1647,9 @@ public class MinesTable extends DealerInventory implements TerminableSession {
                 if (isRebetDebitAllowed(closeFlag, openInventory == null ? null : openInventory.getTopInventory().getHolder(), this)) {
                     boolean removed = removeWagerFromInventory(player, rebetUnits);
 					if (!removed) {
+						// Nothing was staked: show the normal betting table, not the win animation.
+						wager = 0;
+						initializeTable();
 						return;
 					}
                     betStack.push(previousWager);
