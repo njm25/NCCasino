@@ -52,7 +52,6 @@ public abstract class Menu extends DealerInventory {
         ROULETTE,
         MINES,
         BACCARAT,
-        TEST_GAME,
         COIN_FLIP,
         ROCK_PAPER_SCISSORS,
         DRAGON_DESCENT,

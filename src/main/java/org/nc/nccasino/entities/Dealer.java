@@ -30,7 +30,6 @@ import org.nc.nccasino.games.DragonDescent.DragonServer;
 import org.nc.nccasino.games.Mines.MinesInventory;
 import org.nc.nccasino.games.Roulette.RouletteInventory;
 import org.nc.nccasino.games.Slots.SlotsInventory;
-import org.nc.nccasino.games.TestGame.TestServer;
 import org.nc.nccasino.helpers.AttributeHelper;
 import org.nc.nccasino.integrations.CitizensDealerSupport;
 
@@ -314,10 +313,6 @@ public class Dealer {
                 name = "Baccarat Dealer";
                 defaultTimer = 10;
                 break;
-            case "Test Game":
-                inventory = new TestServer(uniqueId, plugin, internalName);
-                name = "Test Game Dealer";
-                break;
             case "Coin Flip":
                 inventory = new CoinFlipServer(uniqueId, plugin, internalName);
                 name = "Coin Flip Dealer";
@@ -554,10 +549,6 @@ public class Dealer {
                 newName = "Baccarat Dealer";
                 defaultTimer = 10;
                 break;
-            case "Test Game":
-                newInventory = new TestServer(dealerId, plugin, internalName);
-                newName = "Test Game Dealer";
-                break;
             case "Coin Flip":
                 newInventory = new CoinFlipServer(dealerId, plugin, internalName);
                 newName = "Coin Flip Dealer";
@@ -670,13 +661,12 @@ public class Dealer {
             case "Rock Paper Scissors" -> plugin.getLocalization().text(player, "game-options.rock-paper-scissors");
             case "Dragon Descent" -> plugin.getLocalization().text(player, "game-options.dragon-descent");
             case "Slots" -> plugin.getLocalization().text(player, "game-options.slots");
-            case "Test Game" -> plugin.getLocalization().text(player, "game-options.test-game");
             default -> gameType;
         };
     }
 
     private static final List<String> GAME_NAMES = List.of(
-        "Blackjack", "Roulette", "Mines", "Baccarat", "Test Game", "Coin Flip",
+        "Blackjack", "Roulette", "Mines", "Baccarat", "Coin Flip",
         "Rock Paper Scissors", "Dragon Descent", "Slots");
 
     /**
@@ -738,9 +728,6 @@ public class Dealer {
             case "Baccarat":
                 newInventory = new BaccaratServer(dealerId, plugin, internalName);
                 break;         
-            case "Test Game":
-                newInventory = new TestServer(dealerId, plugin, internalName);
-                break;            
             case "Coin Flip":
                 newInventory = new CoinFlipServer(dealerId, plugin, internalName);
                 break;

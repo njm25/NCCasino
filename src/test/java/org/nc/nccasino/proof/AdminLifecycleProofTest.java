@@ -2,6 +2,8 @@ package org.nc.nccasino.proof;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -12,11 +14,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
-import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 import java.util.UUID;
 
 import org.bukkit.Bukkit;
@@ -31,7 +31,10 @@ import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Villager;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataContainer;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.ServicePriority;
@@ -45,9 +48,11 @@ import org.nc.nccasino.currency.CurrencyMode;
 import org.nc.nccasino.currency.DealerCurrencySettings;
 import org.nc.nccasino.currency.VaultCurrencyProvider;
 import org.nc.nccasino.economy.VaultHook;
-import org.nc.nccasino.entities.Client;
+import org.nc.nccasino.entities.Dealer;
+import org.nc.nccasino.entities.DealerInventory;
 import org.nc.nccasino.entities.Menu;
-import org.nc.nccasino.games.TestGame.TestServer;
+import org.nc.nccasino.games.Blackjack.BlackjackInventory;
+import org.nc.nccasino.listeners.DealerInteractListener;
 
 import net.milkbowl.vault.economy.Economy;
 
@@ -178,47 +183,73 @@ class AdminLifecycleProofTest {
                 @SuppressWarnings("unchecked")
                 Map<Menu.SlotOption, Integer> slots = (Map<Menu.SlotOption, Integer>) PvpSpectatorLeaveProofTest
                     .field(menu, Menu.class, "slotMapping");
-                assertFalse(slots.containsKey(Menu.SlotOption.TEST_GAME),
-                    "the picker exposes a Test Game button at slot " + slots.get(Menu.SlotOption.TEST_GAME));
+                // Menu.SlotOption.TEST_GAME was removed with the game, so the option is looked for by name.
+                assertTrue(slots.keySet().stream().noneMatch(option -> option.name().equals("TEST_GAME")),
+                    "the picker exposes a Test Game button: " + slots);
                 assertTrue(slots.containsKey(Menu.SlotOption.COIN_FLIP), "precondition: the picker has real game buttons");
             }
         }
     }
 
     /**
-     * Once reached (hand-edited config, then nccasino.adminmenu to open it),
-     * the Test Game pays the winner both stakes although only seat 1 ever
-     * paid: ACCEPT_BET takes nothing from seat 2 (TestServer.handleAcceptBet,
-     * "seat2Bet = seat1Bet"). Every round mints seat 1's stake.
+     * The Test Game is removed: its seat 2 staked nothing and was paid both
+     * stakes, so every round minted seat 1's stake (the proof was
+     * {@code testGameSeatTwoNeverPaysButIsPaidBothStakes}, which drove the
+     * removed {@code TestServer} directly). A hand-edited
+     * {@code game: Test Game} is now an unknown game name like any other: a
+     * rebuild gives the dealer the table every unknown name gets, and the
+     * dealer cannot be opened, not even with every permission, so nothing is
+     * staked or paid there.
      */
     @Test
-    void testGameSeatTwoNeverPaysButIsPaidBothStakes() throws Exception {
+    void aDealerConfiguredAsTestGameGetsNoTestGameTableAndMovesNoMoney() {
+        for (String gone : List.of("TestServer", "TestClient")) {
+            assertThrows(ClassNotFoundException.class, () -> Class.forName("org.nc.nccasino.games.TestGame." + gone),
+                "BUG B14: the Test Game class " + gone + " still ships");
+        }
         try (MinesSlotsProofEnv env = new MinesSlotsProofEnv(dataFolder, CurrencyMode.STANDARD, Material.EMERALD)) {
-            PvpSpectatorLeaveProofTest.skullAwareItems();
-            TestServer server = new TestServer(UUID.randomUUID(), env.plugin, "test");
-            Field random = TestServer.class.getDeclaredField("random");
-            random.setAccessible(true);
-            random.set(server, new Random() {
-                @Override
-                public boolean nextBoolean() {
-                    return false; // seat 2 wins this flip
-                }
-            });
-            MinesSlotsProofEnv.TestPlayer one = PvpSpectatorLeaveProofTest.seated(env);
-            CraftLikeInventory twoInv = new CraftLikeInventory();
-            MinesSlotsProofEnv.TestPlayer two = env.new TestPlayer();
-            two.useInventory(twoInv.inventory);
-            Client c1 = server.getOrCreateClient(one.player);
-            Client c2 = server.getOrCreateClient(two.player);
-            server.onClientUpdate(c1, "SIT", 0);
-            server.onClientUpdate(c2, "SIT", 1);
-            // Seat 1's client has already taken 10 from seat 1 (Client.handleBet) before it sends this.
-            server.onClientUpdate(c1, "PLACE_BET", 10.0);
-            assertEquals(0, twoInv.countAll(Material.EMERALD), "precondition: seat 2 holds no currency at all");
-            server.onClientUpdate(c2, "ACCEPT_BET", null);
-            int paid = twoInv.countAll(Material.EMERALD);
-            assertEquals(0, paid, "BUG B14 (new detail): seat 2 staked nothing and was paid " + paid
-                + " emeralds; the pot is seat 1's 10 counted twice, so each round mints 10");
+            UUID dealerId = UUID.randomUUID();
+            env.config.set("dealers.test.game", "Test Game");
+            Villager dealer = mock(Villager.class);
+            PersistentDataContainer pdc = mapPdc();
+            pdc.set(new NamespacedKey("nccasino", "dealer_villager"), PersistentDataType.BYTE, (byte) 1);
+            pdc.set(new NamespacedKey("nccasino", "dealer_unique_id"), PersistentDataType.STRING, dealerId.toString());
+            pdc.set(new NamespacedKey("nccasino", "internal_name"), PersistentDataType.STRING, "test");
+            when(dealer.getPersistentDataContainer()).thenReturn(pdc);
+            when(dealer.getUniqueId()).thenReturn(UUID.randomUUID());
+            assertTrue(Dealer.isDealer(dealer) && "test".equals(Dealer.getInternalName(dealer)),
+                "precondition: the mob is the dealer 'test'");
+            assertEquals("test game", Dealer.canonicalGameName("test game"),
+                "BUG B14: 'Test Game' is still one of the plugin's game names");
+
+            try {
+                // What a reload or a chunk load does with the dealer's config (Nccasino.reloadDealer).
+                Dealer.updateGameType(dealer, env.config.getString("dealers.test.game"), 30, "NCCasino - Test Game",
+                    "Dealer", List.of(1, 5, 10, 25, 50), "EMERALD", "Emerald");
+                DealerInventory table = DealerInventory.getInventory(dealerId);
+                assertTrue(table instanceof BlackjackInventory,
+                    "BUG B14: a dealer configured as 'Test Game' was given the table "
+                        + (table == null ? null : table.getClass().getName())
+                        + ", not the Blackjack table every unknown game name gets");
+
+                CraftLikeInventory purse = new CraftLikeInventory();
+                purse.slots[0] = new ItemStack(Material.EMERALD, 10);
+                MinesSlotsProofEnv.TestPlayer admin = env.new TestPlayer();
+                admin.useInventory(purse.inventory);
+                when(admin.player.hasPermission(anyString())).thenReturn(true);
+
+                boolean opened = new DealerInteractListener(env.plugin).handleDealerClick(admin.player, dealer);
+                env.scheduler.advance(40);
+
+                assertFalse(opened, "BUG B14: a click on a 'Test Game' dealer was accepted");
+                verify(admin.player, never()).openInventory(any(Inventory.class));
+                assertNull(admin.top.get(), "BUG B14: a 'Test Game' dealer opened a window");
+                assertTrue(admin.messages.contains("interaction.no-game-permission"),
+                    "the click is refused the way any unknown game name is, but the player was told " + admin.messages);
+                assertEquals(10, purse.countAll(Material.EMERALD), "BUG B14: money moved at a 'Test Game' dealer");
+            } finally {
+                DealerInventory.inventories.remove(dealerId);
+            }
         }
     }
 

@@ -137,10 +137,6 @@ public class GameOptionsMenu extends Menu {
                 playDefaultSound(player);
                 gameType = "Baccarat";
                 break;
-            case TEST_GAME:
-                playDefaultSound(player);
-                gameType = "Test Game";
-                break;
             case COIN_FLIP:
                 playDefaultSound(player);
                 gameType = "Coin Flip";
@@ -378,7 +374,6 @@ public class GameOptionsMenu extends Menu {
             case "Rock Paper Scissors" -> text("game-options.rock-paper-scissors");
             case "Dragon Descent" -> text("game-options.dragon-descent");
             case "Slots" -> text("game-options.slots");
-            case "Test Game" -> text("game-options.test-game");
             default -> gameType;
         };
     }

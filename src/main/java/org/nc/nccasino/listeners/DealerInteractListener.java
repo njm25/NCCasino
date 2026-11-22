@@ -228,7 +228,6 @@ public class DealerInteractListener implements Listener {
             case "Rock Paper Scissors" -> plugin.getLocalization().text(player, "game-options.rock-paper-scissors");
             case "Dragon Descent" -> plugin.getLocalization().text(player, "game-options.dragon-descent");
             case "Slots" -> plugin.getLocalization().text(player, "game-options.slots");
-            case "Test Game" -> plugin.getLocalization().text(player, "game-options.test-game");
             default -> gameType;
         };
     }
@@ -502,7 +501,6 @@ public class DealerInteractListener implements Listener {
             case "roulette": return "nccasino.games.roulette";
             case "mines": return "nccasino.games.mines";
             case "blackjack": return "nccasino.games.blackjack";
-            case "test game": return "nccasino.adminmenu";
             case "baccarat" : return "nccasino.games.baccarat";
             case "coin flip" : return "nccasino.games.coinflip";
             case "rock paper scissors" : return "nccasino.games.rockpaperscissors";

@@ -2135,7 +2135,6 @@ public class AdminMenu extends Menu {
             case "Rock Paper Scissors" -> text("game-options.rock-paper-scissors");
             case "Dragon Descent" -> text("game-options.dragon-descent");
             case "Slots" -> text("game-options.slots");
-            case "Test Game" -> text("game-options.test-game");
             default -> gameName;
         };
     }

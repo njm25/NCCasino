@@ -290,7 +290,6 @@ public abstract class Server extends DealerInventory {
             case "Rock Paper Scissors" -> plugin.getLocalization().text(player, "game-options.rock-paper-scissors");
             case "Dragon Descent" -> plugin.getLocalization().text(player, "game-options.dragon-descent");
             case "Slots" -> plugin.getLocalization().text(player, "game-options.slots");
-            case "Test Game" -> plugin.getLocalization().text(player, "game-options.test-game");
             default -> gameType;
         };
     }
