@@ -4308,6 +4308,8 @@ public class SlotsMachine extends DealerInventory implements TerminableSession {
      */
     private final class DealerBudgetUnderwriting implements SlotsUnderwriting {
 
+        private long underwriteAttempts = 0;
+
         @Override
         public Commitment underwrite(long totalBetUnits, long maxPossiblePayout) {
             DealerBudgetService budget = plugin.getDealerBudgetService();
@@ -4315,11 +4317,15 @@ public class SlotsMachine extends DealerInventory implements TerminableSession {
                 return Commitment.forUnlimitedDealer();
             }
             Material material = plugin.getCurrency(internalName);
+            // One id per attempt: a spin whose debit then fails is cancelled,
+            // which settles its id for good, while controller.generation()
+            // only moves on an accepted spin -- so without the counter the
+            // next spin would reuse the dead id and be refused.
             return budget.reserve(
                 internalName,
                 playerId,
                 "Slots",
-                budgetSessionId + "-spin-" + (controller.generation() + 1),
+                budgetSessionId + "-spin-" + (controller.generation() + 1) + "-" + (++underwriteAttempts),
                 new BankedCurrency(currencyMode, material == null ? null : material.name(), currencyName),
                 Exposure.of(totalBetUnits, maxPossiblePayout));
         }
