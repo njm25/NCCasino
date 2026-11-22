@@ -2170,6 +2170,7 @@ public class SlotsMachine extends DealerInventory implements TerminableSession {
             config.paytable(),
             SlotsRandomSource.production(),
             underwriting,
+            this::canAffordSpin,
             this::attemptDebit);
 
         switch (attempt) {
@@ -3157,6 +3158,30 @@ public class SlotsMachine extends DealerInventory implements TerminableSession {
         // debit OR the random outcome generation. attemptDebit re-checks as
         // defence in depth; this call is what keeps the rejection clean.
         return WagerGate.allowsWager(plugin, player);
+    }
+
+    /**
+     * Read-only twin of {@link #attemptDebit}: whether the player holds the
+     * wager, asked before the dealer budget underwrites the spin. A spin the
+     * player cannot pay for must not reserve against the dealer, write the
+     * budget file, or take a single item.
+     */
+    private boolean canAffordSpin(long totalBetUnits) {
+        CurrencyProvider provider = getCurrencyProvider();
+        if (provider == null) {
+            Material mat = plugin.getCurrency(internalName);
+            if (mat == null || totalBetUnits <= 0 || totalBetUnits > Integer.MAX_VALUE) {
+                return false;
+            }
+            int amount = (int) totalBetUnits;
+            return player.getInventory().containsAtLeast(new ItemStack(mat, amount), amount);
+        }
+        if (provider.getMode() == CurrencyMode.VAULT && provider instanceof VaultCurrencyProvider vaultProvider) {
+            return vaultProvider.hasAtLeastDecimal(
+                player, internalName, MoneyHelper.clampNonNegative(MoneyHelper.bd((double) totalBetUnits)));
+        }
+        int required = MoneyHelper.toWagerUnits((double) totalBetUnits);
+        return required > 0 && provider.has(player, internalName, required);
     }
 
     private boolean attemptDebit(long totalBetUnits) {

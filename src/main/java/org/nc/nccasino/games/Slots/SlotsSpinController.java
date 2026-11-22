@@ -278,6 +278,31 @@ public final class SlotsSpinController {
         SlotsUnderwriting underwriting,
         LongPredicate debit
     ) {
+        return trySpin(denomUnits, columns, visibleRows, activeLines, itemMode, paytable, rng,
+            underwriting, units -> true, debit);
+    }
+
+    /**
+     * {@link #trySpin} with a read-only affordability probe.
+     *
+     * @param canAfford whether the player holds the given total wager. Asked
+     *     after the cheap validations and before the dealer underwrites, so a
+     *     spin the player cannot pay for reserves nothing, writes nothing and
+     *     takes nothing. It is only a pre-filter: {@code debit}'s own result
+     *     stays authoritative.
+     */
+    public SpinAttempt trySpin(
+        long denomUnits,
+        int columns,
+        int visibleRows,
+        int activeLines,
+        boolean itemMode,
+        SlotsPaytable paytable,
+        SlotsRandomSource rng,
+        SlotsUnderwriting underwriting,
+        LongPredicate canAfford,
+        LongPredicate debit
+    ) {
         if (!isReadyForSpin()) {
             return new SpinAttempt.Rejected(RejectReason.NOT_READY);
         }
@@ -295,6 +320,9 @@ public final class SlotsSpinController {
         }
         if (itemMode && maxPossiblePayout > SlotsMath.MAX_ITEM_MODE_PAYOUT) {
             return new SpinAttempt.Rejected(RejectReason.BET_TOO_LARGE_FOR_MODE);
+        }
+        if (!canAfford.test(totalBetUnits)) {
+            return new SpinAttempt.Rejected(RejectReason.INSUFFICIENT_FUNDS);
         }
 
         Commitment accepted = underwriting.underwrite(totalBetUnits, maxPossiblePayout);
