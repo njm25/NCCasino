@@ -15,6 +15,8 @@ public class JockeyManager {
     private JockeyNode head;
     private final List<JockeyNode> jockeys;
     private static final Map<UUID, BukkitTask> lookTasks = new HashMap<>();
+    /** The latest look-task start still waiting out its delay, per dealer. */
+    private static final Map<UUID, Object> pendingLookStarts = new HashMap<>();
     private static final Random random = new Random();
 
     private JockeyNode findTopmostJockey() {
@@ -166,8 +168,18 @@ public class JockeyManager {
             lookTasks.remove(dealer.getUniqueId());
         }
 
+        // Two managers built for one dealer inside the delay below (a chunk
+        // load did that) each got past the cancel above and each started a
+        // task, one of them untracked. Only the latest start goes ahead.
+        UUID dealerId = dealer.getUniqueId();
+        Object thisStart = new Object();
+        pendingLookStarts.put(dealerId, thisStart);
+
         // Add a shorter delay before starting the task to ensure dealer is fully initialized
         Bukkit.getScheduler().runTaskLater(JavaPlugin.getProvidingPlugin(JockeyManager.class), () -> {
+            if (!pendingLookStarts.remove(dealerId, thisStart)) {
+                return;
+            }
             // Check if dealer is still valid before starting task
             if (!dealer.isValid() || dealer.isDead()) {
                 return;

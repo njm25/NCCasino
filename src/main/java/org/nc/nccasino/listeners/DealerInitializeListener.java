@@ -43,12 +43,13 @@ public class DealerInitializeListener implements Listener {
                     if (Dealer.isDealer(mob) && Dealer.getBackend(mob) != Dealer.Backend.CITIZENS) {
                        // plugin.getLogger().info("[Debug] Found dealer in chunk " + chunk.getX() + "," + chunk.getZ() + ": " + mob.getType());
                         if (rebuildsOnChunkLoad(Dealer.getUniqueId(mob))) {
+                            // reloadDealer builds this dealer's JockeyManager itself.
                             plugin.reloadDealer(mob);
                         } else {
                             // The round in progress goes on; only the new body is set up.
                             Dealer.lockStackAges(mob);
+                            new JockeyManager(mob);
                         }
-                        new JockeyManager(mob);
                     } else if (mob instanceof Villager || mob instanceof PiglinBrute) {
                        // plugin.getLogger().info("[Debug] Found potential dealer mob in chunk " + chunk.getX() + "," + chunk.getZ() + ": " + mob.getType());
                     }
