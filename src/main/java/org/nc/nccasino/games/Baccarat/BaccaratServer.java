@@ -562,17 +562,38 @@ public class BaccaratServer extends Server {
         getOrCreateClient(player).onServerUpdate("RESET_BETS", null);
     
         // Send total bet update to **ALL players**
-        for (BaccaratClient.BetOption betType : BaccaratClient.BetOption.values()) {
-            broadcastUpdate("UPDATE_BET_DISPLAY", new BetDisplayData(
-                betType, 
-                0.0, 
-                totalBets.getOrDefault(betType, 0.0)
-            ));
-        }
+        broadcastBetDisplays();
     
         if (playerBets.isEmpty() && clients.isEmpty()) {
             pauseGame();
         }
+        return removed;
+    }
+
+    /**
+     * Sends every client the table totals together with its OWN total per bet.
+     * A client stores that personal figure as what it has staked, so it must
+     * never be another player's or a blanket zero.
+     */
+    private void broadcastBetDisplays() {
+        for (Client c : clients.values()) {
+            if (c instanceof BaccaratClient baccaratClient) {
+                Map<BaccaratClient.BetOption, Double> own = playerBets.get(c.getPlayer().getUniqueId());
+                for (BaccaratClient.BetOption betType : BaccaratClient.BetOption.values()) {
+                    baccaratClient.onServerUpdate("UPDATE_BET_DISPLAY", new BetDisplayData(
+                        betType,
+                        own == null ? 0.0 : own.getOrDefault(betType, 0.0),
+                        totalBets.getOrDefault(betType, 0.0)
+                    ));
+                }
+            }
+        }
+    }
+
+    /** Everything this player has staked on the table right now. */
+    double getPlayerBetTotal(UUID playerId) {
+        Map<BaccaratClient.BetOption, Double> bets = playerBets.get(playerId);
+        return bets == null ? 0.0 : bets.values().stream().mapToDouble(Double::doubleValue).sum();
     }
     
     
@@ -797,18 +818,19 @@ public class BaccaratServer extends Server {
         };
     }
 
-    private void determineWinner() {
+    private String handResult() {
         int playerTotal = getBaccaratHandValue(playerHand);
         int bankerTotal = getBaccaratHandValue(bankerHand);
-        String result;
-        
         if (playerTotal > bankerTotal) {
-            result = "PLAYER_WINS";
+            return "PLAYER_WINS";
         } else if (playerTotal < bankerTotal) {
-            result = "BANKER_WINS";
-        } else {
-            result = "TIE";
+            return "BANKER_WINS";
         }
+        return "TIE";
+    }
+
+    private void determineWinner() {
+        String result = handResult();
     
         broadcastUpdate("RESULT", result);
         currentWinString=result;
@@ -834,6 +856,34 @@ public class BaccaratServer extends Server {
     }
     
     
+    /** What {@code bets} return, stake included, for {@code result} on the dealt hands. */
+    private double grossPayout(Map<BaccaratClient.BetOption, Double> bets, String result) {
+    	double payout = 0.0;
+    	for (BaccaratClient.BetOption betType : bets.keySet()) {
+    		double wager = bets.get(betType);
+    		switch (betType) {
+    			case PLAYER:
+    				if (result.equals("PLAYER_WINS")) payout += wager * 2;
+    				if (result.equals("TIE")) payout += wager ;
+    				break;
+    			case BANKER:
+    				if (result.equals("BANKER_WINS")) payout += wager * 1.95; // 5% commission
+    				if (result.equals("TIE")) payout += wager ;
+    				break;
+    			case TIE:
+    				if (result.equals("TIE")) payout += wager * 9;
+    				break;
+    			case PLAYERPAIR:
+    				if (playerHand.get(0).getRank() == playerHand.get(1).getRank()) payout += wager * 12;
+    				break;
+    			case BANKERPAIR:
+    				if (bankerHand.get(0).getRank() == bankerHand.get(1).getRank()) payout += wager * 12;
+    				break;
+    		}
+    	}
+    	return payout;
+    }
+
     private void processPayouts(String result) {
     	for (UUID playerId : playerBets.keySet()) {
     		Player player = Bukkit.getPlayer(playerId);
@@ -846,26 +896,8 @@ public class BaccaratServer extends Server {
     		for (BaccaratClient.BetOption betType : bets.keySet()) {
     			double wager = bets.get(betType);
     			totalBet += wager; 
-    			switch (betType) {
-    				case PLAYER:
-    					if (result.equals("PLAYER_WINS")) payout += wager * 2;
-    					if (result.equals("TIE")) payout += wager ;
-    					break;
-    				case BANKER:
-    					if (result.equals("BANKER_WINS")) payout += wager * 1.95; // 5% commission
-    					if (result.equals("TIE")) payout += wager ;
-    					break;
-    				case TIE:
-    					if (result.equals("TIE")) payout += wager * 9;
-    					break;
-    				case PLAYERPAIR:
-    					if (playerHand.get(0).getRank() == playerHand.get(1).getRank()) payout += wager * 12;
-    					break;
-    				case BANKERPAIR:
-    					if (bankerHand.get(0).getRank() == bankerHand.get(1).getRank()) payout += wager * 12;
-    					break;
-    			}
     		}
+    		payout = grossPayout(bets, result);
 
 			// Decide the final item-currency payout exactly once, before the
 			// dealer settles -- applyProbabilisticRoundingIfDiscrete no-ops for
@@ -1027,14 +1059,25 @@ public class BaccaratServer extends Server {
     }
 
     /**
-     * The server is shutting down with this player's bet still committed
-     * to an in-flight hand. The scheduled deal/draw/evaluate chain that
-     * would normally carry it to a real outcome is about to be cancelled
-     * along with everything else, so refund the wager via the durable
-     * pending-payout store instead.
+     * The table is going away (server stop, /ncc reload, dealer rebuild) with
+     * this player's bet still committed to an in-flight hand, and the
+     * scheduled deal/draw/evaluate chain that would normally carry it to a
+     * real outcome is about to be cancelled along with everything else.
+     *
+     * <p>Before the fourth card nothing is decided, so the wager is refunded
+     * via the durable pending-payout store. From the fourth card on the
+     * players have seen the hand: it is played out and paid on the spot
+     * instead, or a teardown would hand back bets that had already lost.
      */
     void refundForShutdown(UUID playerId) {
         clearRidingSession(playerId);
+        if (!playerBets.containsKey(playerId)) {
+            return;
+        }
+        if (gameState == GameState.RUNNING && playerHand.size() >= 2 && bankerHand.size() >= 2) {
+            settleHandForTeardown();
+            return;
+        }
     	Map<BaccaratClient.BetOption, Double> bets = playerBets.remove(playerId);
     	if (bets == null || bets.isEmpty()) {
     		return;
@@ -1049,15 +1092,59 @@ public class BaccaratServer extends Server {
     		double amount = entry.getValue();
     		totalBets.computeIfPresent(entry.getKey(), (k, v) -> (v - amount) <= 0 ? null : v - amount);
     	}
-    	for (BaccaratClient.BetOption betType : BaccaratClient.BetOption.values()) {
-    		broadcastUpdate("UPDATE_BET_DISPLAY", new BetDisplayData(
-    			betType, 0.0, totalBets.getOrDefault(betType, 0.0)
-    		));
-    	}
+    	broadcastBetDisplays();
 
     	if (total > 0) {
     		queuePendingPayout(playerId, total, PayoutMessages.serverRestartRefundContext("Baccarat"));
     	}
+    }
+
+    /**
+     * Plays the dealt hand to its result in one pass and settles every bet on
+     * it. Each bet leaves {@code playerBets} as it is settled, so neither this,
+     * the per-player refund, nor a round task that still runs can pay or
+     * release it a second time. Winnings go to the pending-payout store, as the
+     * teardown refund does: the plugin may be disabling.
+     */
+    private void settleHandForTeardown() {
+        drawRemainingCards();
+        String result = handResult();
+        for (UUID playerId : new ArrayList<>(playerBets.keySet())) {
+            Map<BaccaratClient.BetOption, Double> bets = playerBets.remove(playerId);
+            java.math.BigDecimal payout = MoneyHelper.clampNonNegative(MoneyHelper.bd(
+                applyProbabilisticRoundingIfDiscrete(grossPayout(bets, result))));
+            BaccaratClient budgetHolder = takeBudgetHolder(playerId);
+            if (budgetHolder != null) {
+                budgetHolder.settlePortfolio(payout);
+            }
+            if (payout.compareTo(java.math.BigDecimal.ZERO) > 0) {
+                queuePendingPayout(playerId, payout.doubleValue(), PayoutMessages.committedResultContext("Baccarat"));
+            }
+            clearRidingSession(playerId);
+        }
+        totalBets.clear();
+    }
+
+    /**
+     * The third-card draws of {@link #evaluateHands()}, without the timers.
+     * Picks up wherever the timed chain stopped, and draws nothing when the
+     * hand is already complete.
+     */
+    private void drawRemainingCards() {
+        int playerTotal = getBaccaratHandValue(playerHand);
+        int bankerTotal = getBaccaratHandValue(bankerHand);
+        boolean natural = playerHand.size() == 2 && bankerHand.size() == 2
+            && (playerTotal >= 8 || bankerTotal >= 8);
+        if (natural || bankerHand.size() > 2) {
+            return;
+        }
+        if (playerHand.size() == 2 && playerTotal <= 5) {
+            playerHand.add(deck.dealCard());
+        }
+        Integer playerThirdCard = playerHand.size() > 2 ? getCardValue(playerHand.get(2)) : null;
+        if (shouldBankerDraw(getBaccaratHandValue(playerHand), bankerTotal, playerThirdCard)) {
+            bankerHand.add(deck.dealCard());
+        }
     }
 
     /**
