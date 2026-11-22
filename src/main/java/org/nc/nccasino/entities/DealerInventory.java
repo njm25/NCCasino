@@ -162,7 +162,8 @@ public class DealerInventory implements InventoryHolder, Listener {
                 for (Player player : Bukkit.getOnlinePlayers()) {
                     if (player == null) 
                         continue;
-                    if (existing.equals(player.getOpenInventory().getTopInventory().getHolder())) { // a null holder (another plugin's window) used to throw and stop the loop
+                    org.bukkit.inventory.Inventory top = player.getOpenInventory().getTopInventory();
+                    if (top != null && existing.equals(top.getHolder())) { // a null holder (another plugin's window) used to throw and stop the loop
                         player.closeInventory();
                     }
                 }

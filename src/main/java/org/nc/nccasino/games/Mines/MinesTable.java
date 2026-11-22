@@ -450,6 +450,9 @@ public class MinesTable extends DealerInventory implements TerminableSession {
 
         if (!event.getWhoClicked().getUniqueId().equals(playerId)) return;
 
+        // A closed or terminated table is settled: a stake taken now would never be refunded.
+        if (isRetired()) return;
+
         ItemStack clickedItem = event.getCurrentItem();
         if (clickedItem == null) return;
 
@@ -2003,6 +2006,16 @@ public class MinesTable extends DealerInventory implements TerminableSession {
     @Override
     public Inventory getInventory() {
         return inventory;
+    }
+
+    /**
+     * Whether this table's session has ended (see {@link #onSessionTerminated}
+     * and {@link #onInventoryClose}). Its window can outlive it when the dealer
+     * is rebuilt, and an ended table accepts no input.
+     */
+    @Override
+    public boolean isRetired() {
+        return Boolean.TRUE.equals(closeFlag);
     }
 
     // Handle inventory close event

@@ -139,6 +139,9 @@ class MinesDeadTableProofTest {
         citizensRespawnRebuild();
         assertTrue(Boolean.TRUE.equals(table.closeFlag), "precondition: the old table was terminated");
         assertEquals(1000.0, env.economy.balance(p.id), "precondition: player holds 1000");
+        // The rebuild closes the dead window now (see the other test). Put it back, so this test
+        // still clicks a terminated table whose window some other route left open.
+        p.top.set(table.getInventory());
         assertTrue(p.top.get() != null && p.top.get().getHolder() == table,
             "precondition: the dead table's window is still the one the player sees");
 

@@ -44,6 +44,8 @@ public class MinesInventory extends DealerInventory {
         for (Map.Entry<UUID, MinesTable> entry : new java.util.ArrayList<>(Tables.entrySet())) {
             SessionRegistry.terminateSession(entry.getKey(), entry.getValue(), ExitReason.PLUGIN_DISABLE);
         }
+        // Each terminated table accepts no more input; close its window.
+        closeRetiredWindowsNextTick(plugin);
         super.delete();
         Tables.clear();
         interactionLocks.clear();
