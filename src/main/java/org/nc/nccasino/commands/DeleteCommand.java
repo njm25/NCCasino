@@ -39,13 +39,19 @@ public class DeleteCommand implements CasinoCommand {
 
     @Override
     public boolean execute(@NotNull CommandSender sender, @NotNull String[] args) {
+        // The delete flow below works on the sender's own admin menus, so the
+        // console (or RCON, or a command block) cannot run it.
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(plugin.getLocalization().text(sender, "commands.player-only"));
+            return true;
+        }
+
         if (args.length < 2) {
             sender.sendMessage(plugin.getLocalization().text(sender, "commands.usage-delete"));
             return true;
         }
 
-        String internalName = args[1];    
-        Player player = (Player) sender;
+        String internalName = args[1];
 
         List<String> occupations = AdminMenu.playerOccupations(player.getUniqueId());
         List<LivingEntity> mobs = AdminMenu.getOccupiedDealers(player.getUniqueId())
