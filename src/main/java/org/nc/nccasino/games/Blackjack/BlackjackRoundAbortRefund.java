@@ -13,6 +13,10 @@ import java.util.List;
  * exactly one matching debit) lives in the player's own hand list, summing
  * every hand's current wager plus any insurance stake covers the complete
  * set without double- or under-counting.
+ *
+ * <p>A hand that has already bust is the one exception: it lost the moment
+ * it went over 21, whatever happens to the rest of the round, so its wager
+ * is not part of the refund -- see {@link #refundForHand}.
  */
 public final class BlackjackRoundAbortRefund {
 
@@ -27,9 +31,18 @@ public final class BlackjackRoundAbortRefund {
         double total = Math.max(insuranceStakeOrZero, 0.0);
         if (hands != null) {
             for (BlackjackHand hand : hands) {
-                total += hand.getWager();
+                total += refundForHand(hand);
             }
         }
         return total;
+    }
+
+    /**
+     * What one hand gets back when its round is aborted: its current wager,
+     * or nothing once it has bust. The dealer's books must be closed with
+     * this same figure, so a bust hand's stake stays with the dealer.
+     */
+    public static double refundForHand(BlackjackHand hand) {
+        return BlackjackRules.isBust(hand.getCards()) ? 0.0 : hand.getWager();
     }
 }

@@ -1106,8 +1106,10 @@ private void registerListener() {
         List<BlackjackHand> hands = playerHands.get(playerId);
         if (hands != null) {
             for (BlackjackHand hand : hands) {
+                // The same figure the player is refunded: nothing for a hand
+                // that already bust, whose stake the dealer therefore keeps.
                 settleHandBudget(hand, refund
-                    ? org.nc.nccasino.budget.Money.of(hand.getWager())
+                    ? org.nc.nccasino.budget.Money.of(BlackjackRoundAbortRefund.refundForHand(hand))
                     : org.nc.nccasino.budget.Money.ZERO);
             }
         }
@@ -6209,7 +6211,9 @@ private void handleDoubleDown(Player player) {
      * stake still in {@link #insuranceStakes} is, by construction, still
      * undetermined (paid/forfeited stakes are removed from that map the
      * instant the dealer's peek resolves them), so including it here can
-     * never double-count an already-settled insurance outcome either.
+     * never double-count an already-settled insurance outcome either. A
+     * hand that has already bust adds nothing: it has lost, and is not
+     * handed back by an abort or a teardown.
      */
     private double totalRoundRefundForPlayer(UUID playerId) {
         List<BlackjackHand> hands = playerHands.get(playerId);
