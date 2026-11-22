@@ -169,6 +169,15 @@ public class GameOptionsMenu extends Menu {
     }
 
     private void createDealer(Player player, String gameType) {
+        // The name was free when /ncc create opened this picker, but the picker
+        // can sit open: a dealer made under the name since then must not be
+        // overwritten, nor get a second mob.
+        if (plugin.getConfig().contains("dealers." + internalName)) {
+            player.sendMessage(text("commands.dealer-exists", "name", internalName));
+            player.closeInventory();
+            this.delete();
+            return;
+        }
         Location location = player.getLocation();
         plugin.saveDefaultDealerConfig(internalName);
         Dealer.spawnDealer(plugin, location, "Dealer", internalName, gameType, EntityType.VILLAGER);
