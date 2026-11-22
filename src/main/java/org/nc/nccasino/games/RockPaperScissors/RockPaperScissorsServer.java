@@ -281,6 +281,12 @@ public class RockPaperScissorsServer extends Server {
      */
     java.util.function.DoubleSupplier roundingRoll = () -> ThreadLocalRandom.current().nextDouble();
 
+    /**
+     * Source of every match's round tokens, so a token names one round of one
+     * match: an echo routed to another match of this dealer can never match.
+     */
+    private int roundTokenSequence = 0;
+
     private final class RpsMatch {
 
         private final UUID owningPlayerId;
@@ -431,8 +437,10 @@ public class RockPaperScissorsServer extends Server {
                 case "ANIMATION_FINISHED":
                     if (data instanceof Object[] arr && arr.length == 2
                         && arr[0] instanceof Integer w && arr[1] instanceof Integer token) {
-                        if (token == roundToken) {
-                            settleRound(committedWinner != null ? committedWinner : w);
+                        // Settle only a result this match has committed: an echo
+                        // that outlived its round must never supply the winner.
+                        if (token == roundToken && committedWinner != null) {
+                            settleRound(committedWinner);
                         }
                     }
                     break;
@@ -486,7 +494,7 @@ public class RockPaperScissorsServer extends Server {
             send("PLAYER_ACCEPT_BET", acceptPayload);
             gameActive = true;
             revealInProgress = false;
-            roundToken++;
+            roundToken = ++roundTokenSequence;
             originalWager = betAmount;
             // betAmount/originalWager are long specifically so this doubling
             // can't wrap or need clamping -- a clamped int pot would still
@@ -803,7 +811,7 @@ public class RockPaperScissorsServer extends Server {
 
             revealInProgress = false;
             committedWinner = null;
-            roundToken++;
+            roundToken = ++roundTokenSequence;
             picks.clear();
             send("CHAIN_WIN", new Object[]{chainWins, ChainPot.toAmount(betAmount, currencyMode)});
         }

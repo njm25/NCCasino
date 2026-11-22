@@ -242,6 +242,12 @@ public class CoinFlipServer extends Server {
     }
 
     /**
+     * Source of every match's round tokens, so a token names one round of one
+     * match: an echo routed to another match of this dealer can never match.
+     */
+    private int roundTokenSequence = 0;
+
+    /**
      * One table's worth of round state and logic -- two chairs, a bet, a
      * flip, and payout. Instantiated once as the shared PvP table
      * ({@code owningPlayerId == null}, updates go to every client via the
@@ -405,8 +411,10 @@ public class CoinFlipServer extends Server {
                 case "ANIMATION_FINISHED":
                     if (data instanceof Object[] arr && arr.length == 2
                         && arr[0] instanceof Integer w && arr[1] instanceof Integer token) {
-                        if (token == roundToken) {
-                            settleRound(committedWinner != null ? committedWinner : w);
+                        // Settle only a result this match has committed: an echo
+                        // that outlived its round must never supply the winner.
+                        if (token == roundToken && committedWinner != null) {
+                            settleRound(committedWinner);
                         }
                     }
                     break;
@@ -457,7 +465,7 @@ public class CoinFlipServer extends Server {
             send("PLAYER_ACCEPT_BET", acceptPayload);
             gameActive = true;
             revealInProgress = false;
-            roundToken++;
+            roundToken = ++roundTokenSequence;
             originalWager = betAmount;
             // betAmount/originalWager are long specifically so this doubling
             // can't wrap or need clamping -- a clamped int pot would still
@@ -651,7 +659,7 @@ public class CoinFlipServer extends Server {
 
             revealInProgress = false;
             committedWinner = null;
-            roundToken++;
+            roundToken = ++roundTokenSequence;
             playerPick = null;
             send("CHAIN_WIN", new Object[]{chainWins, ChainPot.toAmount(betAmount, currencyMode)});
         }
