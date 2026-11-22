@@ -562,7 +562,10 @@ public class MinesTable extends DealerInventory implements TerminableSession {
 
             updateRebetToggle();
         }
-        if (slot == 52&& clickedItem != null && clickedItem.getType() ==Material.SNIFFER_EGG) {
+        // Only while betting: the win animation paints the currency item here, and with
+        // sniffer eggs as currency that looked like the All In button.
+        if (slot == 52 && (gameState == GameState.PLACING_WAGER || gameState == GameState.WAITING_TO_START)
+            && clickedItem != null && clickedItem.getType() == Material.SNIFFER_EGG) {
             // sum up how many currency items the player has
             int count = 0;
             CurrencyProvider provider = getCurrencyProvider();
