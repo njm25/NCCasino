@@ -1,6 +1,7 @@
 package org.nc.nccasino.payout;
 
 import org.bukkit.Material;
+import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
@@ -348,7 +349,12 @@ public class OverflowBankService {
         long remaining = units;
         while (remaining > 0) {
             int chunk = (int) Math.min(remaining, stackSize);
-            player.getWorld().dropItemNaturally(player.getLocation(), new ItemStack(material, chunk));
+            Item item = player.getWorld().dropItemNaturally(player.getLocation(), new ItemStack(material, chunk));
+            if (item != null) {
+                // Only the winner can pick the winnings up.
+                item.setOwner(player.getUniqueId());
+                item.setThrower(player.getUniqueId());
+            }
             dropped += chunk;
             remaining -= chunk;
         }
