@@ -11,6 +11,7 @@ import org.bukkit.event.HandlerList;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.scheduler.BukkitRunnable;
@@ -2561,6 +2562,13 @@ public class SlotsMachine extends DealerInventory implements TerminableSession {
             if (closeFlag || !autoSpinActive) {
                 return;
             }
+            // A window closed earlier in this same tick (another plugin's
+            // task) has only scheduled its cleanup, so closeFlag is still
+            // false here. Nobody is watching: never charge for that spin.
+            if (!hasWindowOpen()) {
+                stopAutoSpin();
+                return;
+            }
             // Re-checked immediately before committing, not only after the
             // previous settlement: the loss limit in particular must stop the
             // loop BEFORE it knowingly overshoots by one more wager.
@@ -2573,6 +2581,15 @@ public class SlotsMachine extends DealerInventory implements TerminableSession {
             }
             handleSpin(true);
         }, delay);
+    }
+
+    /** Whether the player is looking at this machine's window right now. */
+    private boolean hasWindowOpen() {
+        if (player == null || !player.isOnline() || player.getOpenInventory() == null) {
+            return false;
+        }
+        Inventory top = player.getOpenInventory().getTopInventory();
+        return top != null && top.getHolder() == this;
     }
 
     // ---- auto spin settings menu ---------------------------------------
