@@ -57,14 +57,23 @@ public class VaultHook {
      * @return true if Vault and an Economy provider are available, false otherwise
      */
     public boolean isEconomyAvailable() {
-        return economy != null;
+        return getEconomy() != null;
     }
 
     /**
-     * Gets the Economy provider instance.
+     * Gets the Economy provider instance. An economy plugin may enable, and
+     * register with Vault, after NCCasino did, so a missing provider is looked
+     * up again here until one is found.
      * @return the Economy instance, or null if not available
      */
     public Economy getEconomy() {
+        if (economy == null && vaultPresent) {
+            RegisteredServiceProvider<Economy> rsp = Bukkit.getServicesManager().getRegistration(Economy.class);
+            if (rsp != null && rsp.getProvider() != null) {
+                economy = rsp.getProvider();
+                plugin.getLogger().info("Vault economy detected after startup: " + economy.getName());
+            }
+        }
         return economy;
     }
 }
