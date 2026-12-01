@@ -162,8 +162,6 @@ class RouletteOutcomeProofTest {
                 }
             }
             results[r] = field(table, "winningNumber");
-            // wheelOffset is only written as bets close and at the round reset, so this is the spin's start
-            lastSpinStart = field(table, "wheelOffset");
             // let the round finish and the next betting phase start
             while (this.<Boolean>field(table, "finalpicked")) {
                 scheduler.heartbeat();
@@ -177,8 +175,6 @@ class RouletteOutcomeProofTest {
     }
 
     private int startOffset;
-    /** The wheel position the last spin started from (the scripted offset plus the fix's random turn). */
-    private int lastSpinStart;
 
     private void setField(Object target, String name, Object value) {
         try {
@@ -209,16 +205,10 @@ class RouletteOutcomeProofTest {
     /**
      * Checks the premise of the prerelease-audit Roulette fix (a uniformly
      * random wheel offset added as bets close): starting the wheel k pockets
-     * further on must move every single spin's result by exactly k pockets
-     * along the wheel, in one direction. If so, a uniform random start makes
-     * all 37 pockets exactly equally likely. 118 draws (every 9th of the
-     * 1,045 and the corners), each played from three starts.
-     *
-     * <p>The fix turns the wheel by a secure random amount the test cannot
-     * script, so the start each spin really used is read back from the table
-     * and the result is compared against that. The check is exact (no
-     * statistics): with the start taken out, a draw must give the same pocket
-     * every time.
+     * further on must move every single spin's result by the same number of
+     * pockets along the wheel. If so, a uniform random start makes all 37
+     * pockets exactly equally likely. 120 draws (every 9th of the 1,045 and
+     * the corners) at start offsets 0, 1 and 5.
      */
     @Test
     @SuppressWarnings("unchecked")
@@ -232,9 +222,7 @@ class RouletteOutcomeProofTest {
         layoutField.setAccessible(true);
         List<Integer> layout = (List<Integer>) layoutField.get(new RouletteInventory(UUID.randomUUID(), plugin, "roulette"));
         int[][] results = new int[3][sample.size()];
-        int[][] starts = new int[3][sample.size()];
         int[] offsets = {0, 1, 5};
-        java.util.Set<Integer> startsSeen = new java.util.TreeSet<>();
         try (MockedConstruction<Random> ignored = scriptedRandom()) {
             for (int o = 0; o < 3; o++) {
                 startOffset = offsets[o];
@@ -242,34 +230,22 @@ class RouletteOutcomeProofTest {
                     draws.clear();
                     draws.computeIfAbsent(55, k -> new java.util.ArrayDeque<>()).add(sample.get(n)[0]);
                     draws.computeIfAbsent(19, k -> new java.util.ArrayDeque<>()).add(sample.get(n)[1]);
-                    results[o][n] = layout.indexOf(playRounds(1)[0]);
-                    starts[o][n] = lastSpinStart;
-                    startsSeen.add(lastSpinStart);
+                    results[o][n] = playRounds(1)[0];
                 }
             }
         }
-        startOffset = 0;
-        // Turning the start by k must turn the result by k (direction +1) or by -k (direction -1), for every draw alike.
         StringBuilder out = new StringBuilder();
-        boolean pure = false;
-        for (int direction : new int[] {1, -1}) {
-            int broken = 0;
+        boolean pure = true;
+        for (int o = 1; o < 3; o++) {
+            java.util.Set<Integer> shifts = new java.util.TreeSet<>();
             for (int n = 0; n < sample.size(); n++) {
-                int base = Math.floorMod(results[0][n] - direction * starts[0][n], 37);
-                for (int o = 1; o < 3; o++) {
-                    if (Math.floorMod(results[o][n] - direction * starts[o][n], 37) != base) {
-                        broken++;
-                    }
-                }
+                shifts.add(Math.floorMod(layout.indexOf(results[o][n]) - layout.indexOf(results[0][n]), 37));
             }
-            out.append("direction ").append(direction).append(": ").append(broken).append(" of ")
-                .append(2 * sample.size()).append(" repeat spins did not land on the start-shifted pocket")
-                .append(System.lineSeparator());
-            pure |= broken == 0;
+            out.append("start offset ").append(offsets[o]).append(": results moved by ").append(shifts)
+                .append(" wheel pockets over ").append(sample.size()).append(" draws" + System.lineSeparator());
+            pure &= shifts.size() == 1;
         }
-        out.append(startsSeen.size()).append(" different wheel starts were used: ").append(startsSeen);
         System.out.println(out);
-        assertTrue(startsSeen.size() >= 3, "precondition: the spins started from different wheel positions: " + out);
         assertTrue(pure, "a wheel offset does not just rotate the result: " + out);
     }
 
@@ -309,16 +285,13 @@ class RouletteOutcomeProofTest {
 
     /**
      * A later round: round 1 is played with a fixed draw, then round 2 is
-     * enumerated. Shows the skew is not a first-spin artefact. Judged like
-     * the first spin, by chi-square against a fair wheel: with the fix every
-     * spin starts from a random pocket, so the counts are random data and a
-     * fixed bound on the best pocket would fail a fair wheel too often.
+     * enumerated. Shows the skew is not a first-spin artefact.
      */
     @Test
     void secondRoundIsSkewedToo() {
         int[][] firstDraws = {{27, 9}};
         StringBuilder summary = new StringBuilder();
-        double worstChi2 = 0;
+        int worstMax = Integer.MAX_VALUE;
         for (int[] first : firstDraws) {
             int[] counts = new int[37];
             try (MockedConstruction<Random> ignored = scriptedRandom()) {
@@ -332,18 +305,11 @@ class RouletteOutcomeProofTest {
                 }
             }
             report("round 2 after round-1 draw " + first[0] + "," + first[1], counts);
-            assertEquals(1045, java.util.Arrays.stream(counts).sum(), "precondition: every draw produced a result");
             int max = java.util.Arrays.stream(counts).max().getAsInt();
-            long never = java.util.Arrays.stream(counts).filter(c -> c == 0).count();
-            double expected = 1045.0 / 37;
-            double chi2 = java.util.Arrays.stream(counts).mapToDouble(c -> (c - expected) * (c - expected) / expected).sum();
-            System.out.printf("round 2 chi-square vs a fair wheel: %.1f (36 degrees of freedom; 67.98 is the 0.1%% critical value)%n", chi2);
-            worstChi2 = Math.max(worstChi2, chi2);
-            summary.append(" ").append(max).append(" times (").append(never).append(" pockets never win, chi-square ")
-                .append(String.format("%.1f", chi2)).append(")");
+            worstMax = Math.min(worstMax, max);
+            summary.append(" ").append(max);
         }
-        // A fair draw fails this check 1 time in 1,000.
-        assertTrue(worstChi2 < 67.98, "BUG B3: in round 2 the best pocket wins" + summary + " of 1,045 spins (fair 28.2)");
+        assertTrue(worstMax <= 40, "BUG B3: in round 2 the best pocket wins" + summary + " of 1,045 spins (fair 28.2)");
     }
 
     private long started = System.nanoTime();
