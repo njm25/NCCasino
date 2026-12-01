@@ -174,7 +174,10 @@ class AdminLifecycleProofTest {
     void theAdminGamePickerHasNoTestGameButton() throws Exception {
         try (MinesSlotsProofEnv env = new MinesSlotsProofEnv(dataFolder, CurrencyMode.STANDARD, Material.EMERALD)) {
             MinesSlotsProofEnv.TestPlayer admin = PvpSpectatorLeaveProofTest.seated(env);
-            when(admin.player.getLocation()).thenReturn(new Location(mock(World.class), 0, 64, 0));
+            // Location holds its world weakly: keep the mock reachable for the whole test, or a GC
+            // mid-test makes getWorld() throw "World unloaded" (seen once in a full-suite run).
+            World world = mock(World.class);
+            when(admin.player.getLocation()).thenReturn(new Location(world, 0, 64, 0));
             GameOptionsMenu create = new GameOptionsMenu(admin.player, env.plugin, "fresh");
             org.bukkit.entity.LivingEntity dealer = mock(org.bukkit.entity.LivingEntity.class);
             when(dealer.getPersistentDataContainer()).thenReturn(mapPdc());
@@ -188,6 +191,7 @@ class AdminLifecycleProofTest {
                     "the picker exposes a Test Game button: " + slots);
                 assertTrue(slots.containsKey(Menu.SlotOption.COIN_FLIP), "precondition: the picker has real game buttons");
             }
+            java.lang.ref.Reference.reachabilityFence(world);
         }
     }
 
