@@ -100,8 +100,10 @@ class BaccaratUndoAllProofTest {
             t.sit(c);
 
             t.bet(b, BetOption.PLAYER, 100);
-            assertEquals(0, env.reserved(BaccaratTable.NAME).compareTo(new BigDecimal("200")),
-                "precondition: 100 on Player reserves its 200 worst case, got " + env.reserved(BaccaratTable.NAME));
+            // Escrow model (10c): the 100 stake is held aside and only the bet's
+            // own net win (1x on Player) is reserved from the dealer's money.
+            assertEquals(0, env.reserved(BaccaratTable.NAME).compareTo(new BigDecimal("100")),
+                "precondition: 100 on Player reserves its 100 net win, got " + env.reserved(BaccaratTable.NAME));
             t.bet(a, BetOption.BANKER, 10);
             t.click(a, BaccaratTable.UNDO_ALL);
             assertEquals(1000, env.wallet.of(a), 0.001, "precondition: A refunded");
@@ -135,8 +137,8 @@ class BaccaratUndoAllProofTest {
                 + " from a dealer that held " + dealerHeld + "; ledger now " + env.ledger(BaccaratTable.NAME)
                 + "; shortfalls " + env.budget.store().shortfalls(BaccaratTable.NAME));
 
-            assertTrue(reservedForB.compareTo(new BigDecimal("202")) >= 0,
-                "BUG BA2: B's live bets (101 on Player, worst case 202) are backed by a reservation of only "
+            assertTrue(reservedForB.compareTo(new BigDecimal("101")) >= 0,
+                "BUG BA2: B's live bets (101 on Player, net win 101) are backed by a reservation of only "
                     + reservedForB + "; C was then admitted (" + cAdmitted + ") and the win paid " + paidOut
                     + " from a dealer holding " + dealerHeld + ", shortfalls recorded: "
                     + env.budget.store().shortfalls(BaccaratTable.NAME));

@@ -79,7 +79,8 @@ class CrashRecoveryProofTest {
             List<String> lines = restarted.closeReservationsFromEarlierRuns();
             PendingPayoutStore pending = new PendingPayoutStore(env.plugin);
             BigDecimal after = restarted.liveBalance("slots");
-            assertEquals(0, Money.of(40).compareTo(Money.subtract(before, after)), "precondition: the dealer was debited the 40 at startup");
+            // 10c escrow model: of the awarded 40, the 10 stake comes back out of escrow and only the net 30 is the dealer's.
+            assertEquals(0, Money.of(30).compareTo(Money.subtract(before, after)), "precondition: the dealer was debited the net 30 at startup");
             assertEquals(1, pending.getPending(player).size(),
                 "BUG BR2: startup debited the dealer the awarded 40 (" + Money.store(before) + " -> " + Money.store(after)
                     + ") but queued nothing for the player; only a console line: " + lines);

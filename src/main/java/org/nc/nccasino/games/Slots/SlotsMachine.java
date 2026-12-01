@@ -4353,8 +4353,8 @@ public class SlotsMachine extends DealerInventory implements TerminableSession {
             if (budget == null || commitment == null) {
                 return;
             }
-            // Paying the stake back out of the dealer exactly reverses the
-            // credit taken when the commitment was accepted.
+            // Hands the escrowed stake back (it was never taken) and releases
+            // the reservation; the dealer's own money does not move.
             budget.refund(internalName, commitment, Money.of(totalBetUnits));
         }
 

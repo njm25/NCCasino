@@ -12,11 +12,12 @@ import java.math.BigDecimal;
  *
  * @param stake the total the player posts, which the dealer keeps if the
  *     player loses
- * @param maxGrossPayout the largest total the dealer could owe back for this
- *     commitment, <em>including</em> the returned stake. Gross rather than net
- *     because that is what actually has to leave the dealer's inventory at
- *     settlement; the net figure is derived here so no caller can get the
- *     subtraction backwards.
+ * @param maxGrossPayout the largest total the player could be paid for this
+ *     commitment, <em>including</em> the returned stake. Games price it gross
+ *     because that is what they settle with; the net figure is derived here
+ *     ({@link #maxHouseLoss()}) so no caller can get the subtraction
+ *     backwards. Under the escrow model (schema version 3) the stake is held
+ *     aside and the dealer reserves only that net figure.
  */
 public record Exposure(BigDecimal stake, BigDecimal maxGrossPayout) {
 
@@ -40,7 +41,8 @@ public record Exposure(BigDecimal stake, BigDecimal maxGrossPayout) {
 
     /**
      * The most this commitment can actually cost the house: what it may have
-     * to pay out, less the stake it is holding. Clamped at zero, because a
+     * to pay out, less the stake it is holding. This is exactly what a LIMITED
+     * dealer reserves from its own money for the commitment. Clamped at zero, because a
      * commitment that cannot pay more than its stake costs the house nothing
      * and must never be refused as if it did.
      */

@@ -582,11 +582,21 @@ public class BaccaratClient extends Client implements TerminableSession {
             if (!wagerActionGuard.accept(undoAllActionId)) {
                 return;
             }
+            // Release the dealer budget first: under the escrow model this is
+            // never refused for funding, so it fails only if the budget file
+            // cannot be written -- and then nothing is taken off the table.
+            if (!shrinkPortfolioReservationTo(java.util.Collections.emptyMap(), held, undoAllActionId)) {
+                refuseUndoBudgetUnsaved(player);
+                return;
+            }
             double totalRefund = baccaratServer.undoAllBets(player);
+            if (Math.abs(totalRefund - held) > 1e-9) {
+                plugin.getLogger().severe("[NCCasino] Baccarat Undo All on '" + internalName + "' released "
+                    + held + " from the dealer budget but the table removed " + totalRefund + ".");
+            }
             if (totalRefund <= 0) {
                 return;
             }
-            shrinkPortfolioReservationTo(java.util.Collections.emptyMap(), totalRefund, undoAllActionId);
             betHistory.clear();
             betStacks.clear();
             creditPlayer(player, totalRefund);
@@ -630,6 +640,12 @@ public class BaccaratClient extends Client implements TerminableSession {
             if (!wagerActionGuard.accept(undoLastActionId)) {
                 return;
             }
+            // Kept to put the bet back exactly if the budget release cannot be saved.
+            List<BetData> historyBeforeUndo = new ArrayList<>(betHistory);
+            Map<BetOption, Deque<Double>> stacksBeforeUndo = new java.util.EnumMap<>(BetOption.class);
+            for (Map.Entry<BetOption, Deque<Double>> entry : betStacks.entrySet()) {
+                stacksBeforeUndo.put(entry.getKey(), new ArrayDeque<>(entry.getValue()));
+            }
             betHistory.remove(betHistory.size() - 1);
 
             if (!betStacks.containsKey(lastBetType) || betStacks.get(lastBetType).isEmpty()) {
@@ -670,7 +686,25 @@ public class BaccaratClient extends Client implements TerminableSession {
             }
             // Refund only what the server actually takes back: this history can be
             // stale, and crediting it blindly paid out bets nobody had staked.
+            double toRemove = ((BaccaratServer) server).previewUndoLastBet(
+                player.getUniqueId(), lastBetType, lastBetAmount);
+            // Release the dealer budget before the table lets go of the bet:
+            // never refused for funding under the escrow model, so this fails
+            // only if the budget file cannot be written -- then the bet stays.
+            if (toRemove > 0 && !shrinkPortfolioReservationTo(remaining, toRemove, undoLastActionId)) {
+                betHistory.clear();
+                betHistory.addAll(historyBeforeUndo);
+                betStacks.clear();
+                betStacks.putAll(stacksBeforeUndo);
+                refreshAllBetDisplays();
+                refuseUndoBudgetUnsaved(player);
+                return;
+            }
             double removed = ((BaccaratServer) server).undoLastBet(player, lastBetType, lastBetAmount);
+            if (Math.abs(removed - toRemove) > 1e-9) {
+                plugin.getLogger().severe("[NCCasino] Baccarat Undo Last on '" + internalName + "' released "
+                    + toRemove + " from the dealer budget but the table removed " + removed + ".");
+            }
             if (removed <= 0) {
                 refreshAllBetDisplays();
                 switch (plugin.getPreferences(player.getUniqueId()).getMessageSetting()) {
@@ -685,8 +719,6 @@ public class BaccaratClient extends Client implements TerminableSession {
                 }
                 return;
             }
-            shrinkPortfolioReservationTo(remaining, removed, undoLastActionId);
-
             creditPlayer(player, removed);
             updateBetDisplay(lastBetType,((BaccaratServer) server).getTotalBetForType(lastBetType));
             if (SoundHelper.getSoundSafely("ui.toast.in", player) != null)
@@ -875,12 +907,12 @@ public class BaccaratClient extends Client implements TerminableSession {
      * reopened, so a failed write cannot strand the remaining bets without
      * their original reservation.
      */
-    private void shrinkPortfolioReservationTo(
+    private boolean shrinkPortfolioReservationTo(
         Map<BetOption, Double> remaining, double removedStake, String operationId) {
         DealerBudgetService budget = plugin.getDealerBudgetService();
         if (budget == null || budgetCommitment == null || budgetCommitment.unlimited()) {
             budgetCommitment = null;
-            return;
+            return true;
         }
         Exposure remainingExposure = Exposure.none();
         if (!remaining.isEmpty()) {
@@ -898,10 +930,23 @@ public class BaccaratClient extends Client implements TerminableSession {
             operationId);
         if (adjusted.isAccepted()) {
             budgetCommitment = adjusted.requiresSettlement() ? adjusted : null;
-        } else {
-            plugin.getLogger().severe("[NCCasino] Baccarat could not persist an atomic"
-                + " dealer-budget reduction for '" + internalName + "'. The original"
-                + " reservation was retained for reconciliation.");
+            return true;
+        }
+        plugin.getLogger().severe("[NCCasino] Baccarat could not persist an atomic"
+            + " dealer-budget reduction for '" + internalName + "'. The original"
+            + " reservation was retained for reconciliation.");
+        return false;
+    }
+
+    /** An undo the dealer budget could not save: nothing was handed back and the bet stays. */
+    private void refuseUndoBudgetUnsaved(Player player) {
+        switch (plugin.getPreferences(player.getUniqueId()).getMessageSetting()) {
+            case STANDARD, VERBOSE -> player.sendMessage(text("baccarat.invalid-action"));
+            case NONE -> {
+            }
+        }
+        if (SoundHelper.getSoundSafely("entity.villager.no", player) != null) {
+            player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, SoundCategory.MASTER, 1.0f, 1.0f);
         }
     }
 

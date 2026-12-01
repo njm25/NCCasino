@@ -20,8 +20,11 @@ class BlackjackLimitedTeardownProofTest {
             t.limitedBudget(1000);
             BlackjackTeardownProofTest.bustAThenBToAct(t, 40);
             assertTrue(t.gameActive(), "precondition: round still live (B has not acted)");
-            assertEquals(0, t.ledger().compareTo(new BigDecimal("1200")),
-                "precondition: ledger 1000 funding + 2 x 100 staked, got " + t.ledger());
+            // 10c escrow model: the two 100 stakes are held in escrow, outside the ledger.
+            assertEquals(0, t.ledger().compareTo(new BigDecimal("1000")),
+                "precondition: ledger 1000 funding (stakes escrowed), got " + t.ledger());
+            assertEquals(0, t.escrowed().compareTo(new BigDecimal("200")),
+                "precondition: 2 x 100 staked in escrow, got " + t.escrowed());
             assertTrue(t.reserved().signum() > 0, "precondition: the round's stakes are reserved, got " + t.reserved());
             assertTrue(t.deposits().isEmpty(), "precondition: nothing paid yet");
 
@@ -37,6 +40,7 @@ class BlackjackLimitedTeardownProofTest {
                     + "; it should be 1100 (funding + A's lost 100; B's 100 handed back)");
             assertEquals(0, t.reserved().signum(),
                 "BUG B4(a) LIMITED: " + t.reserved() + " is still reserved after the round was torn down");
+            assertEquals(0, t.escrowed().signum(), "nothing left in escrow after the teardown, got " + t.escrowed());
             assertTrue(t.budget.store().shortfalls(t.internalName).isEmpty(),
                 "BUG B4(a) LIMITED: shortfalls recorded " + t.budget.store().shortfalls(t.internalName));
         }

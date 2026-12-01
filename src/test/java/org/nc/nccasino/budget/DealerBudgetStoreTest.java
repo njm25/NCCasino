@@ -90,12 +90,14 @@ class DealerBudgetStoreTest {
     void aBalanceAndItsReservationsSurviveAReload() {
         DealerBudgetStore store = store();
         assertTrue(store.deposit(DEALER, money("1000")));
-        assertNotNull(store.creditAndReserve(reservation("spin-1", "250"), money("10")));
+        assertNotNull(store.escrowAndReserve(reservation("spin-1", "240"), money("10")));
 
         DealerBudgetStore reloaded = store();
-        assertEquals(0, reloaded.liveBalance(DEALER).compareTo(money("1010")));
-        assertEquals(0, reloaded.reservedTotal(DEALER).compareTo(money("250")));
+        assertEquals(0, reloaded.liveBalance(DEALER).compareTo(money("1000")),
+            "the stake is held in escrow, not added to the dealer's balance");
+        assertEquals(0, reloaded.reservedTotal(DEALER).compareTo(money("240")));
         assertEquals(0, reloaded.available(DEALER).compareTo(money("760")));
+        assertEquals(0, reloaded.escrowedTotal(DEALER).compareTo(money("10")), "the escrow survives the reload");
         assertTrue(new File(tempDir.toFile(), "data/dealer-budgets.yml").isFile());
     }
 
@@ -105,7 +107,7 @@ class DealerBudgetStoreTest {
     void aDeletedDealersLedgerIsForgottenSoANewDealerOfTheSameNameStartsFresh() {
         DealerBudgetStore store = store();
         assertTrue(store.ensureInitialFunding(DEALER, money("500"), 1L));
-        Reservation open = store.creditAndReserve(reservation("spin-1", "250"), money("10"));
+        Reservation open = store.escrowAndReserve(reservation("spin-1", "240"), money("10"));
         assertEquals(Settlement.Status.SETTLED, store.settle(DEALER, open.id(), money("250")).status());
         assertEquals(0, store.liveBalance(DEALER).compareTo(money("260")), "test setup: the old dealer lost money");
 
@@ -122,11 +124,11 @@ class DealerBudgetStoreTest {
     void aLedgerStillHoldingAReservationIsKept() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        assertNotNull(store.creditAndReserve(reservation("spin-1", "250"), money("10")));
+        assertNotNull(store.escrowAndReserve(reservation("spin-1", "240"), money("10")));
 
         assertFalse(store.forgetDealer(DEALER));
 
-        assertEquals(0, store().reservedTotal(DEALER).compareTo(money("250")), "the promise survives");
+        assertEquals(0, store().reservedTotal(DEALER).compareTo(money("240")), "the promise survives");
     }
 
     @Test
@@ -138,7 +140,7 @@ class DealerBudgetStoreTest {
     void anAwardedSettlementIntentSurvivesReloadAndCompletesExactlyOnce() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        Reservation open = store.creditAndReserve(reservation("spin-1", "600"), money("100"));
+        Reservation open = store.escrowAndReserve(reservation("spin-1", "500"), money("100"));
         // Model the durable midpoint between settle's intent write and its
         // final debit write, then force that state through persistence.
         store.state(DEALER).recordSettlementIntent(open.id(), money("600"));
@@ -178,20 +180,22 @@ class DealerBudgetStoreTest {
     // ---- reserve is idempotent on the commitment id ----------------------
 
     @Test
-    void reservingTheSameCommitmentTwiceCreditsTheStakeOnlyOnce() {
+    void reservingTheSameCommitmentTwiceEscrowsTheStakeOnlyOnce() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
 
-        Reservation first = store.creditAndReserve(reservation("hand-7", "300"), money("100"));
-        Reservation replay = store.creditAndReserve(reservation("hand-7", "300"), money("100"));
+        Reservation first = store.escrowAndReserve(reservation("hand-7", "200"), money("100"));
+        Reservation replay = store.escrowAndReserve(reservation("hand-7", "200"), money("100"));
 
         assertNotNull(first);
         assertNotNull(replay);
         assertEquals(first.id(), replay.id());
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1100")),
-            "the stake must be credited exactly once");
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("300")),
-            "the payout must be promised exactly once");
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")),
+            "the stake is held in escrow, never added to the balance");
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("100")),
+            "the stake must be escrowed exactly once");
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("200")),
+            "the net win must be promised exactly once");
         assertInvariant(store);
     }
 
@@ -200,16 +204,17 @@ class DealerBudgetStoreTest {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
 
-        Reservation first = store.creditAndReserve(reservation("hand-7", "300"), money("100"));
+        Reservation first = store.escrowAndReserve(reservation("hand-7", "200"), money("100"));
         assertNotNull(first);
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1100")));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("100")));
 
-        Reservation mismatched = store.creditAndReserve(reservation("hand-7", "300"), money("250"));
+        Reservation mismatched = store.escrowAndReserve(reservation("hand-7", "200"), money("250"));
 
         assertNull(mismatched, "a reused id with a different stake must be refused, not silently accepted");
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1100")),
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")),
             "the mismatched replay must not move any money");
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("300")));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("100")));
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("200")));
         assertInvariant(store);
     }
 
@@ -218,20 +223,26 @@ class DealerBudgetStoreTest {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("100"));
 
-        assertNull(store.creditAndReserve(reservation("spin-1", "5000"), money("10")));
+        assertNull(store.escrowAndReserve(reservation("spin-1", "4990"), money("10")));
         assertEquals(0, store.liveBalance(DEALER).compareTo(money("100")),
-            "a refused reservation must not credit its stake");
+            "a refused reservation must not move money");
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(Money.ZERO), "nor hold its stake");
         assertEquals(0, store.reservedTotal(DEALER).compareTo(Money.ZERO));
         assertInvariant(store);
     }
 
     @Test
-    void theStakeItselfCountsTowardCoveringItsOwnCommitment() {
+    void onlyTheNetWinIsReservedAndTheStakeBacksNothing() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("100"));
-        // Stake 50, gross payout 150: the house risks only 100, which it has.
-        assertNotNull(store.creditAndReserve(reservation("spin-1", "150"), money("50")));
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("150")));
+        // Stake 50, gross payout 150: the house risks only the net 100, which it
+        // has. The stake itself is held in escrow and backs nothing.
+        assertNull(store.escrowAndReserve(reservation("spin-0", "101"), money("50")),
+            "a net win of 101 is not covered by 100 of the dealer's own money, whatever the stake");
+        assertNotNull(store.escrowAndReserve(reservation("spin-1", "100"), money("50")));
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("100")));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("50")));
+        assertEquals(0, store.available(DEALER).compareTo(Money.ZERO));
         assertInvariant(store);
     }
 
@@ -240,8 +251,8 @@ class DealerBudgetStoreTest {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("500"));
 
-        assertNotNull(store.creditAndReserve(reservation("a", "400"), Money.ZERO));
-        assertNull(store.creditAndReserve(reservation("b", "400"), Money.ZERO),
+        assertNotNull(store.escrowAndReserve(reservation("a", "400"), Money.ZERO));
+        assertNull(store.escrowAndReserve(reservation("b", "400"), Money.ZERO),
             "the second commitment must not be promised money already promised");
         assertEquals(0, store.reservedTotal(DEALER).compareTo(money("400")));
         assertInvariant(store);
@@ -253,7 +264,7 @@ class DealerBudgetStoreTest {
     void settlingTheSameCommitmentTwiceDebitsThePayoutOnlyOnce() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        store.creditAndReserve(reservation("spin-1", "300"), money("100"));
+        store.escrowAndReserve(reservation("spin-1", "200"), money("100"));
 
         Settlement first = store.settle(DEALER, reservation("spin-1", "300").id(), money("300"));
         Settlement replay = store.settle(DEALER, reservation("spin-1", "300").id(), money("300"));
@@ -270,13 +281,14 @@ class DealerBudgetStoreTest {
     void aPlayerLossRetainsTheStakeAndReleasesTheReservation() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        store.creditAndReserve(reservation("spin-1", "300"), money("100"));
+        store.escrowAndReserve(reservation("spin-1", "200"), money("100"));
 
         Settlement result = store.release(DEALER, reservation("spin-1", "300").id());
 
         assertEquals(Settlement.Status.SETTLED, result.status());
         assertEquals(0, store.liveBalance(DEALER).compareTo(money("1100")),
-            "the dealer keeps the losing stake");
+            "the losing stake moves from escrow to the dealer");
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(Money.ZERO));
         assertEquals(0, store.reservedTotal(DEALER).compareTo(Money.ZERO),
             "the unused reservation must be released, not leaked");
         assertInvariant(store);
@@ -286,13 +298,14 @@ class DealerBudgetStoreTest {
     void aPushReturnsTheStakeAndLeavesTheDealerWhereItStarted() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        store.creditAndReserve(reservation("hand-1", "200"), money("100"));
+        store.escrowAndReserve(reservation("hand-1", "100"), money("100"));
 
         Settlement result = store.refund(DEALER, reservation("hand-1", "200").id(), money("100"));
 
         assertEquals(Settlement.Status.SETTLED, result.status());
         assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")));
         assertEquals(0, store.reservedTotal(DEALER).compareTo(Money.ZERO));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(Money.ZERO));
         assertInvariant(store);
     }
 
@@ -300,35 +313,38 @@ class DealerBudgetStoreTest {
     void aPayoutLargerThanItsReservationIsPaidInFullAndFlaggedAsAnExposureViolation() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        store.creditAndReserve(reservation("spin-1", "300"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-1", "300"), Money.ZERO);
 
         Settlement result = store.settle(DEALER, reservation("spin-1", "300").id(), money("999"));
 
         assertEquals(Settlement.Status.SETTLED, result.status());
         assertTrue(result.exposureViolation(), "an over-large payout signals an exposure-calculation bug");
-        assertFalse(result.insolvent(), "the dealer's full balance can still cover this payout");
+        assertTrue(result.insolvent(), "the dealer pays at most this bet's reservation");
         assertEquals(0, result.paid().compareTo(money("999")),
             "the player's full awarded result must never be reduced");
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1")),
-            "the ledger debits the full payout, not just the reservation");
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("700")),
+            "escrow model: the dealer is debited the net win only up to the bet's reservation (300)");
+        assertEquals(0, store.shortfalls(DEALER).get(0).amount().compareTo(money("699")),
+            "the rest of the payout is recorded as a shortfall");
         assertInvariant(store);
     }
 
     @Test
-    void aPayoutExceedingEvenTheFullBalanceFloorsAtZeroRatherThanGoingNegative() {
+    void aPayoutBeyondItsReservationIsCappedThereAndNeverDrivesTheBalanceNegative() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("500"));
-        store.creditAndReserve(reservation("spin-1", "300"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-1", "300"), Money.ZERO);
 
         Settlement result = store.settle(DEALER, reservation("spin-1", "300").id(), money("999"));
 
         assertEquals(Settlement.Status.SETTLED, result.status());
         assertTrue(result.exposureViolation());
-        assertTrue(result.insolvent(), "even the dealer's full balance could not cover this payout");
+        assertTrue(result.insolvent(), "the payout is beyond this bet's reservation");
         assertEquals(0, result.paid().compareTo(money("999")),
             "the player's full awarded result must never be reduced, even when the dealer is insolvent");
-        assertEquals(0, store.liveBalance(DEALER).compareTo(Money.ZERO),
-            "the balance floors at zero rather than going negative");
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("200")),
+            "only the reservation (300) is debited, so the balance never approaches zero");
+        assertEquals(0, store.shortfalls(DEALER).get(0).amount().compareTo(money("699")));
         assertFalse(Money.isNegative(store.liveBalance(DEALER)));
     }
 
@@ -336,8 +352,8 @@ class DealerBudgetStoreTest {
     void anOversizedSettlementNeverConsumesAnotherActiveReservationsBacking() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("500"));
-        store.creditAndReserve(reservation("spin-A", "300"), Money.ZERO);
-        store.creditAndReserve(reservation("spin-B", "200"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-A", "300"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-B", "200"), Money.ZERO);
 
         Settlement result = store.settle(DEALER, reservation("spin-A", "300").id(), money("999"));
 
@@ -364,8 +380,8 @@ class DealerBudgetStoreTest {
     void aShortfallSurvivesAReloadExactly() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("500"));
-        store.creditAndReserve(reservation("spin-A", "300"), Money.ZERO);
-        store.creditAndReserve(reservation("spin-B", "200"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-A", "300"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-B", "200"), Money.ZERO);
         store.settle(DEALER, reservation("spin-A", "300").id(), money("999"));
 
         DealerBudgetStore reloaded = store();
@@ -382,8 +398,8 @@ class DealerBudgetStoreTest {
     void resolvingAShortfallClearsItExactlyOnce() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("500"));
-        store.creditAndReserve(reservation("spin-A", "300"), Money.ZERO);
-        store.creditAndReserve(reservation("spin-B", "200"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-A", "300"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-B", "200"), Money.ZERO);
         store.settle(DEALER, reservation("spin-A", "300").id(), money("999"));
         String shortfallId = reservation("spin-A", "300").id();
 
@@ -407,12 +423,12 @@ class DealerBudgetStoreTest {
         // clobbering or duplicating the other's record.
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("300"));
-        store.creditAndReserve(reservation("spin-A", "300"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-A", "300"), Money.ZERO);
         store.settle(DEALER, reservation("spin-A", "300").id(), money("999"));
         assertEquals(0, store.liveBalance(DEALER).compareTo(Money.ZERO));
 
         store.deposit(DEALER, money("50"));
-        store.creditAndReserve(reservation("spin-B", "50"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-B", "50"), Money.ZERO);
         store.settle(DEALER, reservation("spin-B", "50").id(), money("999"));
 
         List<DealerBudgetState.Shortfall> shortfalls = store.shortfalls(DEALER);
@@ -433,19 +449,20 @@ class DealerBudgetStoreTest {
     }
 
     @Test
-    void aSettledCommitmentCannotBeRecreatedByReplayingCreditAndReserve() {
+    void aSettledCommitmentCannotBeRecreatedByReplayingEscrowAndReserve() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        Reservation original = store.creditAndReserve(reservation("spin-1", "300"), money("50"));
+        Reservation original = store.escrowAndReserve(reservation("spin-1", "250"), money("50"));
         assertNotNull(original);
         store.settle(DEALER, original.id(), money("100"));
         assertEquals(0, store.liveBalance(DEALER).compareTo(money("950")));
 
-        Reservation recreated = store.creditAndReserve(reservation("spin-1", "300"), money("50"));
+        Reservation recreated = store.escrowAndReserve(reservation("spin-1", "250"), money("50"));
 
         assertNull(recreated, "a settled commitment id must never be recreated as a fresh reservation");
         assertEquals(0, store.liveBalance(DEALER).compareTo(money("950")),
-            "no stake may be credited for a recreation attempt");
+            "no money may move for a recreation attempt");
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(Money.ZERO));
         assertEquals(0, store.reservedTotal(DEALER).compareTo(Money.ZERO));
         assertInvariant(store);
     }
@@ -456,13 +473,13 @@ class DealerBudgetStoreTest {
         store.deposit(DEALER, money("100000"));
         int settledCount = DealerBudgetState.MAX_TOMBSTONES + 10;
         for (int i = 0; i < settledCount; i++) {
-            Reservation open = store.creditAndReserve(reservation("spin-" + i, "1"), money("1"));
+            Reservation open = store.escrowAndReserve(reservation("spin-" + i, "0"), money("1"));
             assertNotNull(open);
             assertEquals(Settlement.Status.SETTLED, store.settle(DEALER, open.id(), money("0")).status());
         }
 
         DealerBudgetStore reloaded = store();
-        assertNull(reloaded.creditAndReserve(reservation("spin-" + (settledCount - 1), "1"), money("1")),
+        assertNull(reloaded.escrowAndReserve(reservation("spin-" + (settledCount - 1), "0"), money("1")),
             "the newest settled id must still be refused after a reload");
         org.bukkit.configuration.file.YamlConfiguration file =
             org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(
@@ -477,19 +494,20 @@ class DealerBudgetStoreTest {
     void reusingACommitmentIdWithADifferentPayloadIsRefused() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        Reservation original = store.creditAndReserve(reservation("spin-1", "300"), money("50"));
+        Reservation original = store.escrowAndReserve(reservation("spin-1", "250"), money("50"));
         assertNotNull(original);
 
         Reservation differentGame = new Reservation(
             original.id(), DEALER, original.playerId(), "Roulette",
-            EMERALDS, money("300"), original.createdAtEpochSeconds());
-        Reservation conflict = store.creditAndReserve(differentGame, money("50"));
+            EMERALDS, money("250"), original.createdAtEpochSeconds());
+        Reservation conflict = store.escrowAndReserve(differentGame, money("50"));
 
         assertNull(conflict, "a reused id with a different game/player/currency/exposure must be refused");
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("300")),
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("250")),
             "the original reservation must be untouched");
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1050")),
-            "no second stake may be credited for the rejected payload");
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("50")),
+            "no second stake may be escrowed for the rejected payload");
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")));
         assertInvariant(store);
     }
 
@@ -499,15 +517,16 @@ class DealerBudgetStoreTest {
     void aPortfolioReservationCanGrowAtomicallyWithItsAddedStake() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        Reservation open = store.creditAndReserve(reservation("table-1", "200"), money("50"));
+        Reservation open = store.escrowAndReserve(reservation("table-1", "150"), money("50"));
         assertNotNull(open);
 
-        Reservation grown = store.adjustReservation(DEALER, open.id(), money("500"), money("50"));
+        Reservation grown = store.adjustReservation(DEALER, open.id(), money("400"), money("50"));
 
         assertNotNull(grown);
-        assertEquals(0, grown.amount().compareTo(money("500")));
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1100")));
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("500")));
+        assertEquals(0, grown.amount().compareTo(money("400")));
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("100")));
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("400")));
         assertInvariant(store);
     }
 
@@ -515,32 +534,34 @@ class DealerBudgetStoreTest {
     void anIncreaseTheDealerCannotCoverIsRefusedBeforeTheStakeIsTaken() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("300"));
-        Reservation open = store.creditAndReserve(reservation("table-1", "200"), money("50"));
+        Reservation open = store.escrowAndReserve(reservation("table-1", "150"), money("50"));
         assertNotNull(open);
 
         assertNull(store.adjustReservation(DEALER, open.id(), money("99999"), money("50")));
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("350")),
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("50")),
             "a refused increase must not take the additional stake");
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("200")));
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("300")));
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("150")));
         assertInvariant(store);
     }
 
     @Test
-    void replayingTheSameIncreaseDoesNotCreditTheAdditionalStakeTwice() {
+    void replayingTheSameIncreaseDoesNotEscrowTheAdditionalStakeTwice() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        Reservation open = store.creditAndReserve(reservation("table-1", "200"), money("50"));
+        Reservation open = store.escrowAndReserve(reservation("table-1", "150"), money("50"));
         assertNotNull(open);
 
-        Reservation first = store.adjustReservation(DEALER, open.id(), money("500"), money("50"));
-        Reservation replay = store.adjustReservation(DEALER, open.id(), money("500"), money("50"));
+        Reservation first = store.adjustReservation(DEALER, open.id(), money("400"), money("50"));
+        Reservation replay = store.adjustReservation(DEALER, open.id(), money("400"), money("50"));
 
         assertNotNull(first);
         assertNotNull(replay);
-        assertEquals(0, replay.amount().compareTo(money("500")));
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1100")),
-            "a replayed increase for one real deposit must not credit the stake twice");
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("500")));
+        assertEquals(0, replay.amount().compareTo(money("400")));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("100")),
+            "a replayed increase for one real deposit must not escrow the stake twice");
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")));
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("400")));
         assertInvariant(store);
     }
 
@@ -556,42 +577,45 @@ class DealerBudgetStoreTest {
     void reducingAReservationRemovesOnlyTheReturnedStakeAndKeepsItsIdentity() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        Reservation open = store.creditAndReserve(reservation("table-1", "200"), money("50"));
+        Reservation open = store.escrowAndReserve(reservation("table-1", "150"), money("50"));
         Reservation grown = store.adjustReservation(
-            DEALER, open.id(), "bet-2", money("500"), money("50"));
+            DEALER, open.id(), "bet-2", money("400"), money("50"));
         assertNotNull(grown);
 
         ReservationAdjustment reduced = store.reduceReservation(
-            DEALER, open.id(), "undo-2", money("200"), money("50"));
+            DEALER, open.id(), "undo-2", money("150"), money("50"));
 
         assertTrue(reduced.success());
         assertNotNull(reduced.reservation());
         assertEquals(open.id(), reduced.reservation().id(),
             "an undo must preserve the original commitment identity");
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1050")));
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("200")));
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")), "an undo never touches the dealer's money");
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("50")));
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("150")));
         assertInvariant(store);
 
         DealerBudgetStore reloaded = store();
-        assertEquals(0, reloaded.liveBalance(DEALER).compareTo(money("1050")));
-        assertEquals(0, reloaded.reservedTotal(DEALER).compareTo(money("200")));
+        assertEquals(0, reloaded.liveBalance(DEALER).compareTo(money("1000")));
+        assertEquals(0, reloaded.escrowedTotal(DEALER).compareTo(money("50")));
+        assertEquals(0, reloaded.reservedTotal(DEALER).compareTo(money("150")));
     }
 
     @Test
     void replayingTheSameReductionDoesNotRemoveTheStakeTwice() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        Reservation open = store.creditAndReserve(reservation("table-1", "500"), money("100"));
+        Reservation open = store.escrowAndReserve(reservation("table-1", "400"), money("100"));
 
         ReservationAdjustment first = store.reduceReservation(
-            DEALER, open.id(), "undo-1", money("200"), money("50"));
+            DEALER, open.id(), "undo-1", money("150"), money("50"));
         ReservationAdjustment replay = store.reduceReservation(
-            DEALER, open.id(), "undo-1", money("200"), money("50"));
+            DEALER, open.id(), "undo-1", money("150"), money("50"));
 
         assertTrue(first.success());
         assertTrue(replay.success());
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1050")));
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("200")));
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("50")));
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("150")));
         assertInvariant(store);
     }
 
@@ -599,22 +623,23 @@ class DealerBudgetStoreTest {
     void anOlderAdjustmentReplayStaysHarmlessAfterANewerOperationAndReload() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        Reservation open = store.creditAndReserve(reservation("table-1", "200"), money("50"));
+        Reservation open = store.escrowAndReserve(reservation("table-1", "150"), money("50"));
 
         assertNotNull(store.adjustReservation(
-            DEALER, open.id(), "bet-A", money("300"), money("25")));
+            DEALER, open.id(), "bet-A", money("225"), money("25")));
         assertNotNull(store.adjustReservation(
-            DEALER, open.id(), "bet-B", money("400"), money("25")));
+            DEALER, open.id(), "bet-B", money("300"), money("25")));
 
         DealerBudgetStore reloaded = store();
         Reservation replay = reloaded.adjustReservation(
-            DEALER, open.id(), "bet-A", money("300"), money("25"));
+            DEALER, open.id(), "bet-A", money("225"), money("25"));
 
         assertNotNull(replay);
-        assertEquals(0, replay.amount().compareTo(money("400")),
+        assertEquals(0, replay.amount().compareTo(money("300")),
             "replaying an older operation must not roll exposure backward");
-        assertEquals(0, reloaded.liveBalance(DEALER).compareTo(money("1100")),
-            "the older operation's stake must not be credited twice");
+        assertEquals(0, reloaded.escrowedTotal(DEALER).compareTo(money("100")),
+            "the older operation's stake must not be escrowed twice");
+        assertEquals(0, reloaded.liveBalance(DEALER).compareTo(money("1000")));
         assertInvariant(reloaded);
     }
 
@@ -622,7 +647,7 @@ class DealerBudgetStoreTest {
     void reducingTheLastStakeClosesAndTombstonesTheCommitmentAtomically() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        Reservation open = store.creditAndReserve(reservation("table-1", "200"), money("50"));
+        Reservation open = store.escrowAndReserve(reservation("table-1", "150"), money("50"));
 
         ReservationAdjustment closed = store.reduceReservation(
             DEALER, open.id(), "undo-last", Money.ZERO, money("50"));
@@ -631,7 +656,8 @@ class DealerBudgetStoreTest {
         assertNull(closed.reservation());
         assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")));
         assertEquals(0, store.reservedTotal(DEALER).compareTo(Money.ZERO));
-        assertNull(store.creditAndReserve(reservation("table-1", "200"), money("50")),
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(Money.ZERO));
+        assertNull(store.escrowAndReserve(reservation("table-1", "150"), money("50")),
             "the closed commitment id must not be recreated");
         assertInvariant(store);
     }
@@ -642,7 +668,7 @@ class DealerBudgetStoreTest {
     void reservedFundsCannotBeWithdrawn() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        store.creditAndReserve(reservation("spin-1", "800"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-1", "800"), Money.ZERO);
 
         assertFalse(store.withdrawUnreserved(DEALER, money("500")),
             "only unreserved funds may be withdrawn");
@@ -655,7 +681,7 @@ class DealerBudgetStoreTest {
     void anAdministrativeBalanceSetNeverDropsBelowActiveReservations() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        store.creditAndReserve(reservation("spin-1", "600"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-1", "600"), Money.ZERO);
 
         assertTrue(store.setBalance(DEALER, money("10")));
         assertEquals(0, store.liveBalance(DEALER).compareTo(money("600")),
@@ -865,7 +891,7 @@ class DealerBudgetStoreTest {
     void staleReservationsAreReportedRatherThanQuietlyRemoved() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        store.creditAndReserve(reservation("spin-1", "100"), Money.ZERO);
+        store.escrowAndReserve(reservation("spin-1", "100"), Money.ZERO);
 
         long now = 1_700_000_000L + TimeUnit.DAYS.toSeconds(3);
         List<Reservation> stale = store.staleReservations(now, TimeUnit.HOURS.toSeconds(1));
@@ -892,7 +918,7 @@ class DealerBudgetStoreTest {
             final int thread = t;
             tasks.add(() -> {
                 for (int i = 0; i < perThread; i++) {
-                    if (store.creditAndReserve(
+                    if (store.escrowAndReserve(
                         reservation("c-" + thread + "-" + i, "100"), Money.ZERO) != null) {
                         granted.incrementAndGet();
                     }
@@ -914,7 +940,7 @@ class DealerBudgetStoreTest {
     void concurrentSettlementsOfOneCommitmentPayItExactlyOnce() throws Exception {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        Reservation open = store.creditAndReserve(reservation("spin-1", "400"), Money.ZERO);
+        Reservation open = store.escrowAndReserve(reservation("spin-1", "400"), Money.ZERO);
         assertNotNull(open);
 
         int threads = 8;
@@ -946,7 +972,7 @@ class DealerBudgetStoreTest {
     void aReservationLeftByAnEarlierRunIsReleasedAtStartAndItsStakeStaysWithTheDealer() {
         DealerBudgetStore crashed = store();
         crashed.deposit(DEALER, money("1000"));
-        assertNotNull(crashed.creditAndReserve(reservation("spin-1", "250"), money("10")));
+        assertNotNull(crashed.escrowAndReserve(reservation("spin-1", "240"), money("10")));
         // The server dies here: nothing settles the round.
 
         DealerBudgetStore restarted = store();
@@ -954,7 +980,8 @@ class DealerBudgetStoreTest {
 
         assertEquals(1, closed.size(), "each closed reservation is reported: " + closed);
         assertEquals(0, restarted.reservedTotal(DEALER).compareTo(Money.ZERO), "capacity is free again");
-        assertEquals(0, restarted.liveBalance(DEALER).compareTo(money("1010")), "the stake stays with the dealer");
+        assertEquals(0, restarted.liveBalance(DEALER).compareTo(money("1010")), "the escrowed stake moves to the dealer");
+        assertEquals(0, restarted.escrowedTotal(DEALER).compareTo(Money.ZERO));
         assertEquals(0, store().reservedTotal(DEALER).compareTo(Money.ZERO), "and stays released after another restart");
         assertInvariant(restarted);
     }
@@ -963,14 +990,14 @@ class DealerBudgetStoreTest {
     void anAwardedResultLeftByAnEarlierRunIsCompletedAtItsAmount() {
         DealerBudgetStore crashed = store();
         crashed.deposit(DEALER, money("1000"));
-        Reservation open = crashed.creditAndReserve(reservation("spin-1", "600"), money("100"));
+        Reservation open = crashed.escrowAndReserve(reservation("spin-1", "500"), money("100"));
         crashed.state(DEALER).recordSettlementIntent(open.id(), money("600"));
         assertTrue(crashed.deposit(DEALER, money("1")));
 
         DealerBudgetStore restarted = store();
         restarted.closeReservationsFromEarlierRuns();
 
-        assertEquals(0, restarted.liveBalance(DEALER).compareTo(money("501")), "the awarded 600 is debited once");
+        assertEquals(0, restarted.liveBalance(DEALER).compareTo(money("501")), "the awarded 600 (stake 100 from escrow + net 500) is debited once");
         assertTrue(restarted.settlementIntents(DEALER).isEmpty());
         assertEquals(Settlement.Status.ALREADY_SETTLED, restarted.settle(DEALER, open.id(), money("600")).status());
     }
@@ -986,7 +1013,7 @@ class DealerBudgetStoreTest {
     void aDealerDeletedMidRoundLosesItsBudgetAtTheNextStart() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("1000"));
-        assertNotNull(store.creditAndReserve(reservation("spin-1", "250"), money("10")));
+        assertNotNull(store.escrowAndReserve(reservation("spin-1", "240"), money("10")));
         assertFalse(store.forgetDealer(DEALER), "kept while the round still holds a reservation");
 
         DealerBudgetStore restarted = store();

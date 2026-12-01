@@ -38,6 +38,16 @@ import java.util.Map;
  *   <li>Tie: Tie bets return 9x.
  *   <li>Either pair: that pair bet returns 12x.
  * </ul>
+ *
+ * <h2>What the dealer reserves (escrow model)</h2>
+ *
+ * <p>{@link #maxPossiblePayout} is the portfolio's real worst case, which
+ * nets Player against Banker (they cannot both win). The dealer's reservation
+ * must not lean on that hedge, or an Undo of one leg would leave the other
+ * uncovered. So the budget reserves each option's <em>own</em> largest net
+ * win, priced alone with the same table, and adds them up
+ * ({@link #netWinReserve}): Player 1x, Banker 0.95x, Tie 8x, each pair 11x
+ * its stake. A Tie pushing Player and Banker is a net 0 for them.
  */
 public final class BaccaratLiability {
 
@@ -95,18 +105,45 @@ public final class BaccaratLiability {
         return total;
     }
 
-    /** This portfolio as the shared budget sees it. */
+    /**
+     * What the dealer reserves for this portfolio: the sum of every option's
+     * own largest net win (its best gross payout priced alone, less its
+     * stake), with no credit for a hedge.
+     */
+    public static BigDecimal netWinReserve(Map<BaccaratClient.BetOption, Double> bets) {
+        BigDecimal total = Money.ZERO;
+        if (bets == null) {
+            return total;
+        }
+        for (Map.Entry<BaccaratClient.BetOption, Double> entry : bets.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null || entry.getValue() <= 0.0) {
+                continue;
+            }
+            Map<BaccaratClient.BetOption, Double> alone = new EnumMap<>(BaccaratClient.BetOption.class);
+            alone.put(entry.getKey(), entry.getValue());
+            BigDecimal net = Money.subtract(maxPossiblePayout(alone), Money.of(entry.getValue()));
+            total = Money.add(total, Money.clampNonNegative(net));
+        }
+        return total;
+    }
+
+    /**
+     * This portfolio as the shared budget sees it: the whole stake, and a
+     * gross ceiling of stake plus {@link #netWinReserve}, so the budget's net
+     * figure ({@link Exposure#maxHouseLoss()}) is exactly the per-option sum.
+     */
     public static Exposure exposureOf(Map<BaccaratClient.BetOption, Double> bets) {
-        return Exposure.of(totalStake(bets), maxPossiblePayout(bets));
+        BigDecimal stake = totalStake(bets);
+        return Exposure.of(stake, Money.add(stake, netWinReserve(bets)));
     }
 
     /**
      * The exposure this player would carry if {@code additional} were staked on
      * {@code option}.
      *
-     * <p>Returns the whole updated portfolio rather than the increment: the
-     * dealer must cover the total, and a new bet can raise the worst case by
-     * more than its own payout by combining with what is already down.
+     * <p>Returns the whole updated portfolio rather than the increment; under
+     * the per-option rule it is the old reservation plus the new stake's own
+     * net win.
      */
     public static Exposure exposureAfterAdding(
         Map<BaccaratClient.BetOption, Double> bets,

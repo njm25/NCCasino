@@ -24,10 +24,13 @@ import java.math.BigDecimal;
  * Every one of those checks happens before money moves and before a card is
  * drawn, so a refusal costs the player nothing.
  *
- * <h2>Gross payouts</h2>
+ * <h2>Gross payouts, net reservations</h2>
  *
- * <p>All figures here are gross -- what leaves the dealer, stake included --
- * because that is what a reservation has to cover:
+ * <p>All figures here are gross -- what the player is paid, stake included.
+ * The dealer budget holds the stake in escrow and reserves only the net part
+ * ({@code gross - stake}): 1.5x for a hand that can be a natural, 1x for one
+ * that cannot, 1x of the extra stake for a double (its own reservation), 2x
+ * for insurance:
  *
  * <ul>
  *   <li>A hand that can be a natural blackjack: {@code 2.5x} its wager
@@ -120,7 +123,8 @@ public final class BlackjackLiability {
 
     /**
      * A seat's total exposure once an action is added to what it already
-     * holds.
+     * holds. (The table itself keeps one reservation per hand, per double and
+     * per insurance bet; see {@code BlackjackInventory}.)
      *
      * <p>Blackjack hands and insurance settle independently and can all pay in
      * the same round, so the seat's obligations add. Callers hold one

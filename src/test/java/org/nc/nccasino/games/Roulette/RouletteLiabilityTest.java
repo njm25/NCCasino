@@ -5,6 +5,7 @@ import org.nc.nccasino.budget.Exposure;
 import org.nc.nccasino.budget.Money;
 import org.nc.nccasino.objects.Pair;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -151,5 +152,51 @@ class RouletteLiabilityTest {
         Exposure after = RouletteLiability.exposureAfterAdding(existing, "1st Dozen - 2:1", 100);
 
         assertEquals(0, after.maxGrossPayout().compareTo(Money.of(before + 300L)));
+    }
+
+    // ---- 10c escrow model: what the dealer reserves -----------------------
+
+    @Test
+    void eachBetReservesItsOwnNetWinPricedAlone() {
+        assertEquals(350L, RouletteLiability.netWinOfBet(new Pair<>("17 - 35:1", 10)), "straight-up: 35x");
+        assertEquals(20L, RouletteLiability.netWinOfBet(new Pair<>("1st Dozen - 2:1", 10)), "dozen: 2x");
+        assertEquals(20L, RouletteLiability.netWinOfBet(new Pair<>("Top Row - 2:1", 10)), "row: 2x");
+        for (String evenMoney : List.of("Red - 1:1", "Black - 1:1", "Odd - 1:1", "Even - 1:1", "1-18 - 1:1", "19-36 - 1:1")) {
+            assertEquals(10L, RouletteLiability.netWinOfBet(new Pair<>(evenMoney, 10)), evenMoney + ": 1x");
+        }
+        assertEquals(0L, RouletteLiability.netWinOfBet(null));
+    }
+
+    @Test
+    void hedgedBetsAreEachReservedInFullNotNettedAgainstEachOther() {
+        List<Pair<String, Integer>> hedge = bets("Red - 1:1", 100, "Black - 1:1", 100);
+        assertEquals(200L, RouletteLiability.maxPossiblePayout(hedge), "the real worst case nets to the stake");
+        Exposure exposure = RouletteLiability.exposureOf(hedge);
+        assertEquals(0, exposure.stake().compareTo(Money.of(200L)));
+        assertEquals(0, exposure.maxHouseLoss().compareTo(Money.of(200L)),
+            "the dealer reserves Red's 100 and Black's 100 separately, so undoing either leaves the other covered");
+    }
+
+    @Test
+    void undoingABetLowersTheReservationByExactlyThatBetsOwnNetWin() {
+        List<Pair<String, Integer>> table = bets("Red - 1:1", 18, "Black - 1:1", 18, "0 - 35:1", 1);
+        BigDecimal all = RouletteLiability.exposureOf(table).maxHouseLoss();
+        assertEquals(0, all.compareTo(Money.of(71L)), "18 + 18 + 35");
+        BigDecimal withoutZero = RouletteLiability.exposureOf(table.subList(0, 2)).maxHouseLoss();
+        assertEquals(0, all.subtract(withoutZero).compareTo(Money.of(35L)));
+        BigDecimal redOnly = RouletteLiability.exposureOf(table.subList(0, 1)).maxHouseLoss();
+        assertEquals(0, withoutZero.subtract(redOnly).compareTo(Money.of(18L)));
+    }
+
+    @Test
+    void theReservationNeverFallsShortOfAnyRealSpin() {
+        List<Pair<String, Integer>> table = bets("Red - 1:1", 50, "17 - 35:1", 5, "2nd Dozen - 2:1", 20,
+            "Odd - 1:1", 10, "Top Row - 2:1", 15);
+        long stake = RouletteLiability.totalStake(table);
+        long reserved = RouletteLiability.netWinReserve(table);
+        for (int pocket = 0; pocket < RouletteLiability.POCKETS; pocket++) {
+            long net = RoulettePayoutMath.evaluate(pocket, table).totalPayout - stake;
+            assertTrue(net <= reserved, "pocket " + pocket + " nets " + net + " > reserved " + reserved);
+        }
     }
 }

@@ -76,6 +76,11 @@ final class BlackjackTable implements AutoCloseable {
         return budget.store().reservedTotal(internalName);
     }
 
+    /** Stakes of open bets held in escrow (the players' money, not in {@link #ledger}). */
+    BigDecimal escrowed() {
+        return budget.store().escrowedTotal(internalName);
+    }
+
     java.io.File budgetFile() {
         return new java.io.File(new java.io.File(plugin.getDataFolder(), "data"), "dealer-budgets.yml");
     }

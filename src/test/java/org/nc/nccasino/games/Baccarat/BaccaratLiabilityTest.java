@@ -203,4 +203,37 @@ class BaccaratLiabilityTest {
                 option + " has no payout rule in the liability calculator");
         }
     }
+
+    // ---- 10c escrow model: what the dealer reserves -----------------------
+
+    @Test
+    void eachOptionReservesItsOwnNetWin() {
+        assertMoney("100", BaccaratLiability.netWinReserve(bets(BaccaratClient.BetOption.PLAYER, 100.0)));
+        assertMoney("95", BaccaratLiability.netWinReserve(bets(BaccaratClient.BetOption.BANKER, 100.0)));
+        assertMoney("80", BaccaratLiability.netWinReserve(bets(BaccaratClient.BetOption.TIE, 10.0)));
+        assertMoney("110", BaccaratLiability.netWinReserve(bets(BaccaratClient.BetOption.PLAYERPAIR, 10.0)));
+        assertMoney("110", BaccaratLiability.netWinReserve(bets(BaccaratClient.BetOption.BANKERPAIR, 10.0)));
+        assertMoney("0", BaccaratLiability.netWinReserve(null));
+    }
+
+    @Test
+    void playerAndBankerAreEachReservedInFullNotNettedAsAHedge() {
+        Map<BaccaratClient.BetOption, Double> hedge = bets(
+            BaccaratClient.BetOption.PLAYER, 100.0, BaccaratClient.BetOption.BANKER, 100.0);
+        assertMoney("200", BaccaratLiability.maxPossiblePayout(hedge));
+        Exposure exposure = BaccaratLiability.exposureOf(hedge);
+        assertMoney("200", exposure.stake());
+        assertMoney("195", exposure.maxHouseLoss());
+    }
+
+    @Test
+    void theReservationNeverFallsShortOfTheRealWorstCase() {
+        Map<BaccaratClient.BetOption, Double> all = bets(
+            BaccaratClient.BetOption.PLAYER, 30.0, BaccaratClient.BetOption.BANKER, 20.0,
+            BaccaratClient.BetOption.TIE, 5.0, BaccaratClient.BetOption.PLAYERPAIR, 2.0,
+            BaccaratClient.BetOption.BANKERPAIR, 3.0);
+        BigDecimal realWorstNet = Money.subtract(BaccaratLiability.maxPossiblePayout(all), BaccaratLiability.totalStake(all));
+        assertTrue(BaccaratLiability.exposureOf(all).maxHouseLoss().compareTo(realWorstNet) >= 0);
+        assertMoney("144", BaccaratLiability.exposureOf(all).maxHouseLoss()); // 30 + 19 + 40 + 22 + 33
+    }
 }

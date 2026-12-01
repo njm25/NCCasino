@@ -21,10 +21,10 @@ import java.util.logging.Level;
 /**
  * Durable dealer balances and reservations, in {@code data/dealer-budgets.yml}.
  *
- * <h2>Stored schema (version 2)</h2>
+ * <h2>Stored schema (version 3)</h2>
  *
  * <pre>
- * version: 2
+ * version: 3
  * dealers:
  *   &lt;internal-name&gt;:
  *     live-balance: "1000.000000"   # exact decimal, plain string
@@ -37,7 +37,8 @@ import java.util.logging.Level;
  *       - id: "dealer|uuid|spin-7"  # '|', which YAML paths would split
  *         player: "…-uuid-…"
  *         game: "Slots"
- *         amount: "250.000000"
+ *         amount: "225.000000"      # this bet's largest NET win (payout - stake)
+ *         escrowed-stake: "25.000000"  # the player's stake, held aside
  *         created: 1735689600
  *         currency-mode: STANDARD
  *         currency-material: EMERALD
@@ -53,6 +54,14 @@ import java.util.logging.Level;
  *
  * <p>Version 1 (no {@code shortfalls} key) loads unchanged with an empty
  * shortfall list -- the field is purely additive.</p>
+ *
+ * <p>Version 3 is the escrow model (see {@link DealerBudgetState}): an open
+ * bet's stake is held in {@code escrowed-stake}, outside {@code live-balance},
+ * and {@code amount} is that bet's own largest net win. Every reservation in a
+ * version 1 or 2 file was made under the old rule (stake credited into the
+ * balance, {@code amount} the gross payout); those load marked {@code legacy}
+ * and keep the old meaning until they settle. A legacy row is written back
+ * with {@code legacy: true} and its {@code credited-stake}.</p>
  *
  * <p>Amounts are stored as plain decimal strings rather than YAML numbers so a
  * value round-trips exactly: a YAML double would reintroduce the binary
@@ -86,8 +95,13 @@ public class DealerBudgetStore {
      * protected balance. Additive: a version-1 file (no {@code shortfalls}
      * key) loads with an empty shortfall list, since no such record could
      * exist before this fix.
+     *
+     * <p>Version 3 moves open stakes into escrow; see the class comment.
      */
-    public static final int SCHEMA_VERSION = 2;
+    public static final int SCHEMA_VERSION = 3;
+
+    /** The first schema version whose reservations hold their stake in escrow. */
+    static final int ESCROW_SCHEMA_VERSION = 3;
 
     private final Nccasino plugin;
     private final File file;
@@ -125,6 +139,8 @@ public class DealerBudgetStore {
         if (root == null) {
             return;
         }
+        // A file without a version key predates versioning: version 1.
+        boolean preEscrowFile = config.getInt("version", 1) < ESCROW_SCHEMA_VERSION;
 
         for (String dealer : root.getKeys(false)) {
             ConfigurationSection section = root.getConfigurationSection(dealer);
@@ -151,9 +167,23 @@ public class DealerBudgetStore {
                 Reservation reservation = readReservation(dealer, raw);
                 if (reservation != null) {
                     state.putReservation(reservation);
-                    BigDecimal creditedStake = Money.parse(string(raw, "credited-stake"));
-                    if (creditedStake != null) {
-                        state.restoreCreditedStake(reservation.id(), creditedStake);
+                    if (preEscrowFile || Boolean.parseBoolean(string(raw, "legacy"))) {
+                        // Made under the old rule: its stake is already in
+                        // live-balance and its amount is the gross payout.
+                        state.markLegacy(reservation.id());
+                        BigDecimal creditedStake = Money.parse(string(raw, "credited-stake"));
+                        if (creditedStake != null) {
+                            state.restoreCreditedStake(reservation.id(), creditedStake);
+                        }
+                    } else {
+                        BigDecimal escrowed = Money.parse(string(raw, "escrowed-stake"));
+                        if (escrowed == null) {
+                            warn("Reservation '" + reservation.id() + "' on dealer '" + dealer
+                                + "' has no readable escrowed-stake; treating its escrow as 0."
+                                + " Its reservation is still honored.");
+                            escrowed = Money.ZERO;
+                        }
+                        state.setEscrowedStake(reservation.id(), escrowed);
                     }
                     BigDecimal settlementPayout = Money.parse(string(raw, "settlement-payout"));
                     if (settlementPayout != null) {
@@ -188,6 +218,11 @@ public class DealerBudgetStore {
                 }
             }
 
+            if (state.legacyCount() > 0) {
+                info("Dealer '" + dealer + "' has " + state.legacyCount() + " open reservation(s) from an"
+                    + " older NCCasino. They keep their old meaning (stake already in the balance) until they"
+                    + " settle; every new bet holds its stake in escrow.");
+            }
             reconcileOnLoad(state);
             states.put(dealer, state);
         }
@@ -244,6 +279,12 @@ public class DealerBudgetStore {
         state.setLiveBalance(reserved);
     }
 
+    private void info(String message) {
+        if (plugin != null && plugin.getLogger() != null) {
+            plugin.getLogger().info("[NCCasino] dealer-budgets.yml: " + message);
+        }
+    }
+
     private void warn(String message) {
         if (plugin != null && plugin.getLogger() != null) {
             plugin.getLogger().warning("[NCCasino] dealer-budgets.yml: " + message);
@@ -280,9 +321,15 @@ public class DealerBudgetStore {
                 entry.put("currency-mode", currency == null ? null : currency.mode().name());
                 entry.put("currency-material", currency == null ? null : currency.material());
                 entry.put("currency-name", currency == null ? null : currency.name());
-                BigDecimal creditedStake = state.creditedStake(reservation.id());
-                if (creditedStake != null) {
-                    entry.put("credited-stake", Money.store(creditedStake));
+                if (state.isLegacy(reservation.id())) {
+                    entry.put("legacy", true);
+                    BigDecimal creditedStake = state.creditedStake(reservation.id());
+                    if (creditedStake != null) {
+                        entry.put("credited-stake", Money.store(creditedStake));
+                    }
+                } else {
+                    BigDecimal escrowed = state.escrowedStake(reservation.id());
+                    entry.put("escrowed-stake", Money.store(escrowed == null ? Money.ZERO : escrowed));
                 }
                 BigDecimal settlementPayout = state.settlementIntent(reservation.id());
                 if (settlementPayout != null) {
@@ -373,6 +420,16 @@ public class DealerBudgetStore {
         return state(dealer).reservedTotal();
     }
 
+    /** Stakes of open bets held in escrow: the players' money, never part of {@link #liveBalance}. */
+    public synchronized BigDecimal escrowedTotal(String dealer) {
+        return state(dealer).escrowTotal();
+    }
+
+    /** Whether this open reservation was made under the pre-escrow rule (loaded from a version 1 or 2 file). */
+    public synchronized boolean isLegacy(String dealer, String reservationId) {
+        return state(dealer).isLegacy(reservationId);
+    }
+
     /**
      * Drops a deleted dealer's ledger, so a new dealer later given the same name
      * starts from its own baseline instead of the old balance. A ledger that still
@@ -385,9 +442,11 @@ public class DealerBudgetStore {
         if (state == null) {
             return true;
         }
-        if (Money.isPositive(state.reservedTotal())) {
+        if (!state.reservations().isEmpty()) {
+            // Any open reservation, even one reserving 0, may hold a stake in escrow.
             warn("Dealer '" + dealer + "' was deleted while " + Money.store(state.reservedTotal())
-                + " was still reserved for a round in progress; its budget is kept until the next"
+                + " was still reserved (and " + Money.store(state.escrowTotal())
+                + " held in escrow) for a round in progress; its budget is kept until the next"
                 + " server start, which releases the reservation and then removes the budget.");
             return false;
         }
@@ -543,54 +602,57 @@ public class DealerBudgetStore {
     // ---- reservations -------------------------------------------------
 
     /**
-     * Credits a stake and reserves the commitment's worst-case payout in one
-     * persisted step.
+     * Holds a bet's stake in escrow and reserves that bet's largest net win,
+     * in one persisted step.
      *
-     * <p>Both halves land together or neither does: a crash between them would
-     * otherwise leave a dealer holding a stake it never promised to cover, or
-     * promising money it never received. Idempotent on
-     * {@link Reservation#id()} -- a repeated call for the same commitment
-     * returns the existing reservation and credits nothing a second time,
+     * <p>{@code reservation.amount()} is the bet's own largest possible
+     * <em>net</em> win (payout minus stake). It must fit in the dealer's own
+     * unreserved money -- {@code liveBalance - reservedTotal} -- with no
+     * credit for this stake or anyone else's: the stake is still the player's
+     * and goes into escrow, outside the live balance.
+     *
+     * <p>Both halves land together or neither does. Idempotent on
+     * {@link Reservation#id()}: a repeated call for the same commitment
+     * returns the existing reservation and escrows nothing a second time,
      * <em>provided</em> the replayed payload actually matches: a reused id
-     * carrying a different player, game, currency or exposure is refused
-     * rather than silently treated as the original commitment, since that
-     * would mix two unrelated commitments under one identity. A commitment id
-     * that was already settled (see {@link DealerBudgetState#tombstone}) is
-     * refused rather than recreated as a brand-new reservation, which would
-     * otherwise double-pay/double-reserve it.
+     * carrying a different player, game, currency, exposure or stake is
+     * refused rather than silently treated as the original commitment. A
+     * commitment id that was already settled (see {@link
+     * DealerBudgetState#tombstone}) is refused rather than recreated.
      *
-     * @return the reservation, or {@code null} if the funds are unavailable,
-     *     the payload does not match a live commitment under the same id, the
-     *     id was already settled, or the write failed. A {@code null} return
-     *     means nothing changed and the caller must not take the wager.
+     * @param stake what the player posts for this bet, held in escrow
+     * @return the reservation, or {@code null} if the dealer's own money
+     *     cannot cover the net win, the payload does not match a live
+     *     commitment under the same id, the id was already settled, or the
+     *     write failed. A {@code null} return means nothing changed and the
+     *     caller must not take the wager.
      */
-    public synchronized Reservation creditAndReserve(Reservation reservation, BigDecimal stake) {
-        if (reservation == null || !Money.isSafe(reservation.amount()) || !Money.isSafe(stake)) {
+    public synchronized Reservation escrowAndReserve(Reservation reservation, BigDecimal stake) {
+        if (reservation == null || !Money.isSafe(reservation.amount()) || !Money.isSafe(stake)
+            || Money.isNegative(stake)) {
             return null;
         }
         String dealer = reservation.dealerInternalName();
         DealerBudgetState existingState = state(dealer);
         Reservation existing = existingState.reservation(reservation.id());
         if (existing != null) {
-            if (!samePayload(existing, reservation)) {
+            if (!samePayload(existing, reservation) || existingState.isLegacy(reservation.id())) {
                 warn("Commitment '" + reservation.id() + "' on dealer '" + dealer
                     + "' was reused with different player/game/currency/exposure data;"
                     + " refusing rather than mixing two commitments under one id.");
                 return null;
             }
-            BigDecimal creditedStake = existingState.creditedStake(reservation.id());
-            if (creditedStake != null && creditedStake.compareTo(Money.of(stake)) != 0) {
+            BigDecimal escrowed = existingState.escrowedStake(reservation.id());
+            if (escrowed != null && escrowed.compareTo(Money.of(stake)) != 0) {
                 warn("Commitment '" + reservation.id() + "' on dealer '" + dealer
                     + "' was replayed with a different stake (" + Money.store(stake)
-                    + " vs. the originally credited " + Money.store(creditedStake)
+                    + " vs. the escrowed " + Money.store(escrowed)
                     + "); refusing rather than silently treating a mismatched replay as the"
                     + " original request.");
                 return null;
             }
             // Same commitment, replayed with the same stake. The stake is
-            // already credited and the payout already promised; doing either
-            // again would be the duplicate-payment bug this id exists to
-            // prevent.
+            // already in escrow and the win already reserved.
             return existing;
         }
         if (existingState.isTombstoned(reservation.id())) {
@@ -600,15 +662,13 @@ public class DealerBudgetStore {
         }
 
         return mutate(dealer, state -> {
-            BigDecimal balanceAfterStake = Money.min(Money.add(state.liveBalance(), stake), Money.MAX);
             BigDecimal reservedAfter = Money.add(state.reservedTotal(), reservation.amount());
-            if (!Money.atLeast(balanceAfterStake, reservedAfter)) {
-                // Would promise more than the dealer holds.
+            if (!Money.atLeast(state.liveBalance(), reservedAfter)) {
+                // The dealer's own money cannot cover this bet's net win.
                 return null;
             }
-            state.setLiveBalance(balanceAfterStake);
             state.putReservation(reservation);
-            state.recordCreditedStake(reservation.id(), stake);
+            state.setEscrowedStake(reservation.id(), stake);
             return reservation;
         });
     }
@@ -622,89 +682,59 @@ public class DealerBudgetStore {
     }
 
     /**
-     * Grows or shrinks an existing reservation in place -- a Roulette
-     * portfolio taking another bet, a Blackjack hand doubling.
+     * Grows or shrinks an existing reservation in place -- a Mines tile, the
+     * next round of a chain.
      *
      * <p><strong>Legacy, exposure-only idempotency.</strong> Prefer {@link
      * #adjustReservation(String, String, String, BigDecimal, BigDecimal)},
      * which distinguishes a true replay from a different, legitimate
      * operation that happens to land on the same resulting exposure. This
-     * overload cannot make that distinction: it treats the reservation
-     * already being at {@code newAmount} as proof of a replay, which is
-     * wrong whenever a portfolio's <em>worst-case</em> payout does not
-     * change even though a real, distinct additional stake was just placed
-     * (e.g. a new Roulette bet whose own worst case does not exceed the
-     * portfolio's existing maximum) -- that stake would be silently never
-     * credited. Kept only for callers not yet migrated to an explicit
-     * operation id.
+     * overload treats the reservation already being at {@code newAmount} as
+     * proof of a replay, which is only right when every legitimate increase
+     * changes the amount and posts no new stake.
      *
-     * @param additionalStake stake posted alongside the increase, credited in
-     *     the same persisted step
+     * @param newAmount the commitment's new largest net win
+     * @param additionalStake stake posted alongside the increase, added to
+     *     escrow in the same persisted step
      * @return the updated reservation, or {@code null} if it cannot be covered
      *     or the write failed, in which case nothing changed
      */
     public synchronized Reservation adjustReservation(
         String dealer, String reservationId, BigDecimal newAmount, BigDecimal additionalStake) {
 
-        if (!Money.isSafe(newAmount) || !Money.isSafe(additionalStake)) {
+        if (!Money.isSafe(newAmount) || !Money.isSafe(additionalStake) || Money.isNegative(additionalStake)) {
             return null;
         }
         DealerBudgetState currentState = state(dealer);
         Reservation current = currentState.reservation(reservationId);
         if (current != null && current.amount().compareTo(Money.of(newAmount)) == 0) {
             // Already at the requested exposure: either nothing to do, or a
-            // replay of an increase that already applied. Crediting
-            // additionalStake again would double-count a real deposit.
+            // replay of an increase that already applied. Escrowing
+            // additionalStake again would double-count a real stake.
             return current;
         }
-        return mutate(dealer, state -> {
-            Reservation existing = state.reservation(reservationId);
-            if (existing == null) {
-                return null;
-            }
-            BigDecimal balanceAfter = Money.min(Money.add(state.liveBalance(), additionalStake), Money.MAX);
-            BigDecimal reservedAfter = Money.add(
-                Money.subtract(state.reservedTotal(), existing.amount()), newAmount);
-            if (!Money.atLeast(balanceAfter, reservedAfter)) {
-                return null;
-            }
-            Reservation updated = existing.withAmount(newAmount);
-            state.setLiveBalance(balanceAfter);
-            state.putReservation(updated);
-            BigDecimal credited = state.creditedStake(reservationId);
-            if (credited != null) {
-                state.setCreditedStake(reservationId, Money.add(credited, additionalStake));
-            }
-            return updated;
-        });
+        return mutate(dealer, state -> applyAdjustment(state, reservationId, newAmount, additionalStake, null));
     }
 
     /**
      * Grows or shrinks an existing reservation in place, guarded by an
      * explicit, caller-supplied {@code operationId} identifying this
-     * specific economic action (e.g. one Roulette bet-placement click, one
-     * Blackjack split) -- distinct from {@code reservationId}, which
-     * identifies the whole commitment being adjusted.
+     * specific economic action (e.g. one Roulette bet-placement click) --
+     * distinct from {@code reservationId}, which identifies the whole
+     * commitment being adjusted.
      *
      * <p>Idempotent on {@code operationId}, not on {@code newAmount}: a
-     * replay of the exact same operation (the same duplicated Bukkit event
-     * firing twice) is a no-op, but a <em>different</em> legitimate
-     * operation that happens to leave the reservation's worst-case payout
-     * unchanged still credits its {@code additionalStake} exactly once --
-     * which {@link #adjustReservation(String, String, BigDecimal, BigDecimal)}
-     * cannot do, since it can only see the resulting amount, not the
-     * operation that produced it.
+     * replay of the exact same operation is a no-op, but a <em>different</em>
+     * legitimate operation that happens to leave the reservation unchanged
+     * still escrows its {@code additionalStake} exactly once. The
+     * operation-identity guard is persisted with the active reservation, so an
+     * older operation replayed after a newer one, or after a restart, remains
+     * a no-op.
      *
-     * <p>The operation-identity guard is persisted with the active
-     * reservation, so an older operation replayed after a newer one, or after
-     * a restart, remains a no-op.
-     *
-     * @param operationId a stable identity for this specific attempt -- the
-     *     same value on every retry of the *same* real action, and a
-     *     different value for every genuinely distinct action, even if two
-     *     distinct actions happen to produce the same {@code newAmount}
-     * @param additionalStake stake posted alongside the increase, credited in
-     *     the same persisted step
+     * @param newAmount the commitment's new largest net win; the growth must
+     *     fit in the dealer's own unreserved money
+     * @param additionalStake stake posted alongside the increase, added to
+     *     escrow in the same persisted step
      * @return the updated reservation, or {@code null} if it cannot be
      *     covered, {@code operationId} is missing, or the write failed, in
      *     which case nothing changed
@@ -713,7 +743,7 @@ public class DealerBudgetStore {
         String dealer, String reservationId, String operationId, BigDecimal newAmount, BigDecimal additionalStake) {
 
         if (operationId == null || operationId.isBlank()
-            || !Money.isSafe(newAmount) || !Money.isSafe(additionalStake)) {
+            || !Money.isSafe(newAmount) || !Money.isSafe(additionalStake) || Money.isNegative(additionalStake)) {
             return null;
         }
         DealerBudgetState currentState = state(dealer);
@@ -722,37 +752,62 @@ public class DealerBudgetStore {
             return null;
         }
         if (currentState.isSameOperation(reservationId, operationId)) {
-            // A true replay of this exact action: the stake was already
-            // credited and the exposure already updated. Applying either
-            // again would double-count a real deposit.
+            // A true replay of this exact action: already applied.
             return current;
         }
-        return mutate(dealer, state -> {
-            Reservation existing = state.reservation(reservationId);
-            if (existing == null) {
-                return null;
-            }
+        return mutate(dealer, state -> applyAdjustment(state, reservationId, newAmount, additionalStake, operationId));
+    }
+
+    /** The shared body of both {@code adjustReservation} overloads; {@code null} means refused. */
+    private static Reservation applyAdjustment(
+        DealerBudgetState state, String reservationId, BigDecimal newAmount,
+        BigDecimal additionalStake, String operationId) {
+
+        Reservation existing = state.reservation(reservationId);
+        if (existing == null) {
+            return null;
+        }
+        BigDecimal reservedAfter = Money.add(
+            Money.subtract(state.reservedTotal(), existing.amount()), newAmount);
+        Reservation updated = existing.withAmount(newAmount);
+        if (state.isLegacy(reservationId)) {
+            // Old rule, kept for a reservation loaded from a version 1 or 2
+            // file: the stake is credited into the balance.
             BigDecimal balanceAfter = Money.min(Money.add(state.liveBalance(), additionalStake), Money.MAX);
-            BigDecimal reservedAfter = Money.add(
-                Money.subtract(state.reservedTotal(), existing.amount()), newAmount);
             if (!Money.atLeast(balanceAfter, reservedAfter)) {
                 return null;
             }
-            Reservation updated = existing.withAmount(newAmount);
             state.setLiveBalance(balanceAfter);
-            state.putReservation(updated);
             BigDecimal credited = state.creditedStake(reservationId);
             if (credited != null) {
                 state.setCreditedStake(reservationId, Money.add(credited, additionalStake));
             }
+        } else {
+            if (!Money.atLeast(state.liveBalance(), reservedAfter)) {
+                return null;
+            }
+            BigDecimal escrowed = state.escrowedStake(reservationId);
+            state.setEscrowedStake(reservationId,
+                Money.add(escrowed == null ? Money.ZERO : escrowed, additionalStake));
+        }
+        state.putReservation(updated);
+        if (operationId != null) {
             state.recordOperation(reservationId, operationId);
-            return updated;
-        });
+        }
+        return updated;
     }
 
     /**
-     * Atomically removes a returned/failed stake from an open commitment and
-     * replaces its exposure with the amount still legitimately wagered.
+     * Hands a returned stake back out of escrow (an undo, or a bet whose
+     * debit failed) and sets the commitment's reservation to the net win of
+     * what is still staked, in one persisted step.
+     *
+     * <p>Under the escrow rule this never touches the dealer's own money and
+     * is never refused for funding: lowering a reservation only frees the
+     * dealer's money, and the stake leaving was never the dealer's. It fails
+     * only on a write failure, an unknown reservation, or a caller asking to
+     * hand back more than is escrowed. The commitment closes (and is
+     * tombstoned) once nothing is reserved and nothing is left in escrow.
      */
     public synchronized ReservationAdjustment reduceReservation(
         String dealer,
@@ -762,7 +817,7 @@ public class DealerBudgetStore {
         BigDecimal stakeToRemove
     ) {
         if (reservationId == null || operationId == null || operationId.isBlank()
-            || !Money.isSafe(newAmount) || !Money.isSafe(stakeToRemove)) {
+            || !Money.isSafe(newAmount) || !Money.isSafe(stakeToRemove) || Money.isNegative(stakeToRemove)) {
             return ReservationAdjustment.failed();
         }
         DealerBudgetState current = state(dealer);
@@ -782,32 +837,56 @@ public class DealerBudgetStore {
                 return null;
             }
             BigDecimal normalizedRemoval = Money.of(stakeToRemove);
-            BigDecimal balanceAfter = Money.subtract(state.liveBalance(), normalizedRemoval);
-            if (Money.isNegative(balanceAfter)) {
-                return null;
-            }
             BigDecimal otherReserved = Money.subtract(state.reservedTotal(), active.amount());
             BigDecimal reservedAfter = Money.add(otherReserved, newAmount);
-            if (!Money.atLeast(balanceAfter, reservedAfter)) {
-                return null;
+
+            if (state.isLegacy(reservationId)) {
+                // Old rule (version 1/2 reservation): the stake is inside the
+                // live balance, so handing it back takes it out of there.
+                BigDecimal balanceAfter = Money.subtract(state.liveBalance(), normalizedRemoval);
+                if (Money.isNegative(balanceAfter) || !Money.atLeast(balanceAfter, reservedAfter)) {
+                    return null;
+                }
+                BigDecimal credited = state.creditedStake(reservationId);
+                if (credited != null && credited.compareTo(normalizedRemoval) < 0) {
+                    return null;
+                }
+                state.setLiveBalance(balanceAfter);
+                if (!Money.isPositive(newAmount)) {
+                    state.removeReservation(reservationId);
+                    state.tombstone(reservationId);
+                    return ReservationAdjustment.closed();
+                }
+                Reservation updated = active.withAmount(newAmount);
+                state.putReservation(updated);
+                if (credited != null) {
+                    state.setCreditedStake(reservationId, Money.subtract(credited, normalizedRemoval));
+                }
+                state.recordOperation(reservationId, operationId);
+                return ReservationAdjustment.updated(updated);
             }
 
-            BigDecimal credited = state.creditedStake(reservationId);
-            if (credited != null && credited.compareTo(normalizedRemoval) < 0) {
+            BigDecimal escrowed = state.escrowedStake(reservationId);
+            escrowed = escrowed == null ? Money.ZERO : escrowed;
+            if (escrowed.compareTo(normalizedRemoval) < 0) {
+                // More than this commitment holds: a caller bug, never a
+                // reason to move the dealer's money.
                 return null;
             }
-            state.setLiveBalance(balanceAfter);
-            if (!Money.isPositive(newAmount)) {
+            if (Money.of(newAmount).compareTo(active.amount()) > 0
+                && !Money.atLeast(state.liveBalance(), reservedAfter)) {
+                // Not a reduction at all, and the dealer cannot cover it.
+                return null;
+            }
+            BigDecimal escrowAfter = Money.subtract(escrowed, normalizedRemoval);
+            if (!Money.isPositive(newAmount) && !Money.isPositive(escrowAfter)) {
                 state.removeReservation(reservationId);
                 state.tombstone(reservationId);
                 return ReservationAdjustment.closed();
             }
-
             Reservation updated = active.withAmount(newAmount);
             state.putReservation(updated);
-            if (credited != null) {
-                state.setCreditedStake(reservationId, Money.subtract(credited, normalizedRemoval));
-            }
+            state.setEscrowedStake(reservationId, escrowAfter);
             state.recordOperation(reservationId, operationId);
             return ReservationAdjustment.updated(updated);
         });
@@ -815,32 +894,44 @@ public class DealerBudgetStore {
     }
 
     /**
-     * Settles a commitment: pays {@code payout} out of the dealer and releases
-     * the reservation, in one persisted step.
+     * Settles a commitment and releases its reservation, in one persisted
+     * step. {@code payout} is the gross amount the player receives for this
+     * commitment, stake included.
+     *
+     * <p>Under the escrow rule, with {@code S} the escrowed stake and {@code
+     * R} the reservation:
+     *
+     * <ul>
+     *   <li>{@code payout <= S} (a loss, a push, a surrender, a partial
+     *       result): the player gets {@code payout} from escrow and the rest,
+     *       {@code S - payout}, becomes the dealer's.
+     *   <li>{@code payout > S} (a win): the player gets {@code S} back from
+     *       escrow plus the net win {@code payout - S}, debited from the
+     *       dealer -- but never more than {@code R}. Anything beyond it is
+     *       recorded as a shortfall: the player is still paid in full by the
+     *       game layer, and the dealer's books say exactly how much of that
+     *       had no backing.
+     * </ul>
+     *
+     * <p>A legacy reservation (version 1/2 file) keeps the old rule: the
+     * stake is already inside the balance, and the whole payout is debited,
+     * bounded by what is left once every other reservation stays covered.
      *
      * <p>Idempotent by construction. The reservation is removed as part of
      * settling, so a replayed settlement finds nothing and reports
-     * {@link Settlement.Status#ALREADY_SETTLED} without moving money. That is
-     * what makes a duplicated event, a reconnect, or a retried payout delivery
-     * safe. The commitment id is also retained afterward (see
-     * {@link DealerBudgetState#tombstone}) so a later call cannot recreate it
-     * as a brand-new reservation.
+     * {@link Settlement.Status#ALREADY_SETTLED} without moving money. The
+     * commitment id is also retained afterward (see {@link
+     * DealerBudgetState#tombstone}) so a later call cannot recreate it. A
+     * player's awarded result is never reduced here: {@link
+     * Settlement#paid()} is always the full requested {@code payout}.
      *
-     * <p>A player's awarded result is never reduced here: {@link
-     * Settlement#paid()} is always the full requested {@code payout} on a
-     * {@link Settlement.Status#SETTLED} result. A payout larger than the
-     * reservation set aside for it ({@link Settlement#exposureViolation()})
-     * always means the pre-commitment exposure calculation had a bug, and is
-     * logged loudly by {@link DealerBudgetService} -- but that is a signal to
-     * fix, not permission to underpay the player. The dealer's stored {@code
-     * live-balance} is debited by the full payout, floored at zero rather
-     * than driven negative ({@link Settlement#insolvent()} reports when that
-     * floor was actually hit) -- an untracked negative balance is exactly the
-     * corrupt state this floor exists to prevent, and the loud logging is
-     * what keeps the shortfall from being silently lost.
+     * <p>Two writes, as before: the exact payout is first persisted as the
+     * reservation's {@code settlement-payout}, then the money moves and the
+     * reservation goes. A crash between them leaves the reservation with its
+     * known result, which the next start completes.
      */
     public synchronized Settlement settle(String dealer, String reservationId, BigDecimal payout) {
-        if (!Money.isSafe(payout)) {
+        if (!Money.isSafe(payout) || Money.isNegative(payout)) {
             return Settlement.numericLimit();
         }
         DealerBudgetState current = state(dealer);
@@ -848,7 +939,6 @@ public class DealerBudgetStore {
             return Settlement.alreadySettled();
         }
 
-        Reservation reservation = current.reservation(reservationId);
         BigDecimal normalizedPayout = Money.of(payout);
         BigDecimal existingIntent = current.settlementIntent(reservationId);
         if (existingIntent != null && existingIntent.compareTo(normalizedPayout) != 0) {
@@ -869,36 +959,54 @@ public class DealerBudgetStore {
             if (!Boolean.TRUE.equals(recorded)) {
                 return Settlement.failed();
             }
-            current = state(dealer);
-            reservation = current.reservation(reservationId);
         }
-        boolean exposureViolation = normalizedPayout.compareTo(reservation.amount()) > 0;
 
         Settlement result = mutate(dealer, state -> {
-            Reservation removed = state.removeReservation(reservationId);
-            if (removed == null) {
+            Reservation active = state.reservation(reservationId);
+            if (active == null) {
                 return null;
             }
+            boolean legacy = state.isLegacy(reservationId);
+            BigDecimal escrowed = state.escrowedStake(reservationId);
+            escrowed = escrowed == null ? Money.ZERO : escrowed;
+            state.removeReservation(reservationId);
             state.tombstone(reservationId);
-            // Other active reservations' backing must never be consumed to
-            // cover this settlement: bound the debit to what remains of the
-            // live balance once every *other* still-active reservation is
-            // left fully covered. reservedTotal() here already excludes the
-            // reservation just removed above, so it is exactly "everyone
-            // else's" promise.
+            // reservedTotal() now excludes the reservation just removed: it
+            // is exactly "everyone else's" promise, which this settlement
+            // must never consume.
             BigDecimal otherReserved = state.reservedTotal();
             BigDecimal availableForThis = Money.clampNonNegative(
                 Money.subtract(state.liveBalance(), otherReserved));
-            BigDecimal debit = Money.min(normalizedPayout, availableForThis);
-            boolean insolvent = debit.compareTo(normalizedPayout) < 0;
+
+            if (legacy) {
+                boolean exposureViolation = normalizedPayout.compareTo(active.amount()) > 0;
+                BigDecimal debit = Money.min(normalizedPayout, availableForThis);
+                boolean insolvent = debit.compareTo(normalizedPayout) < 0;
+                state.setLiveBalance(Money.subtract(state.liveBalance(), debit));
+                if (insolvent) {
+                    state.recordShortfall(reservationId, Money.subtract(normalizedPayout, debit));
+                }
+                return Settlement.settled(normalizedPayout, exposureViolation, insolvent);
+            }
+
+            if (normalizedPayout.compareTo(escrowed) <= 0) {
+                // Loss, push or partial return: what the player does not get
+                // back from escrow becomes the dealer's.
+                BigDecimal kept = Money.subtract(escrowed, normalizedPayout);
+                state.setLiveBalance(Money.min(Money.add(state.liveBalance(), kept), Money.MAX));
+                return Settlement.settled(normalizedPayout, false, false);
+            }
+
+            BigDecimal netWin = Money.subtract(normalizedPayout, escrowed);
+            boolean exposureViolation = netWin.compareTo(active.amount()) > 0;
+            BigDecimal debit = Money.min(netWin, Money.min(active.amount(), availableForThis));
+            boolean insolvent = debit.compareTo(netWin) < 0;
             state.setLiveBalance(Money.subtract(state.liveBalance(), debit));
             if (insolvent) {
                 // The player is still paid the full payout by the game/
                 // delivery layer; this is the durable record of the part
-                // that left the dealer's economy with no backing, so an
-                // administrator can reconcile it exactly instead of the
-                // dealer's books silently claiming to be healthy.
-                state.recordShortfall(reservationId, Money.subtract(normalizedPayout, debit));
+                // that had no backing in this bet's reservation.
+                state.recordShortfall(reservationId, Money.subtract(netWin, debit));
             }
             return Settlement.settled(normalizedPayout, exposureViolation, insolvent);
         });
@@ -915,8 +1023,9 @@ public class DealerBudgetStore {
     }
 
     /**
-     * Releases a reservation without paying it -- a player loss, or a
-     * cancelled commitment. Idempotent for the same reason {@link #settle} is.
+     * Releases a reservation without paying it -- a player loss: under the
+     * escrow rule the escrowed stake becomes the dealer's. Idempotent for the
+     * same reason {@link #settle} is.
      */
     public synchronized Settlement release(String dealer, String reservationId) {
         return settle(dealer, reservationId, Money.ZERO);
@@ -924,7 +1033,9 @@ public class DealerBudgetStore {
 
     /**
      * Returns a stake to a player for a push or cancellation, and releases the
-     * reservation, in one persisted step.
+     * reservation, in one persisted step. Under the escrow rule, refunding the
+     * whole escrowed stake moves none of the dealer's own money and can never
+     * be refused for funding.
      */
     public synchronized Settlement refund(String dealer, String reservationId, BigDecimal stake) {
         return settle(dealer, reservationId, stake);
@@ -984,7 +1095,9 @@ public class DealerBudgetStore {
      * plugin starts, before any game can open, so every reservation still here
      * belongs to a session that is gone. One with a recorded settlement intent
      * was already awarded and is completed at that amount; any other is
-     * released with nothing paid, so its stake stays with the dealer.
+     * released with nothing paid, so its stake stays with the dealer (an
+     * escrowed stake moves into the dealer's balance, exactly as a legacy
+     * reservation's credited stake already sits there).
      *
      * @return one line per reservation closed, for the console
      */

@@ -992,6 +992,23 @@ public class BettingTable extends DealerInventory {
 
         if (slot == 46) {
             if (!betStack.isEmpty()) {
+                Pair<String, Integer> lastBet = betStack.peek();
+                // Released before the bet leaves the stack and is refunded.
+                // Under the escrow model this is never refused for funding; it
+                // fails only if the budget file cannot be written, and then the
+                // bet stays on the table.
+                List<Pair<String, Integer>> remaining = new ArrayList<>(betStack.subList(0, betStack.size() - 1));
+                if (!reconcilePortfolioReservation(lastBet.getSecond(),
+                        budgetSessionId + "-reduce-" + (++budgetOperationCounter), remaining)) {
+                    switch (plugin.getPreferences(player.getUniqueId()).getMessageSetting()) {
+                        case STANDARD, VERBOSE -> player.sendMessage(text("roulette.invalid-action"));
+                        case NONE -> {
+                        }
+                    }
+                    if (SoundHelper.getSoundSafely("entity.villager.no", player) != null) player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, SoundCategory.MASTER, 1.0f, 1.0f);
+                    return;
+                }
+                betStack.pop();
                 switch(plugin.getPreferences(player.getUniqueId()).getMessageSetting()){
                     case STANDARD:{
                         break;}
@@ -1003,8 +1020,6 @@ public class BettingTable extends DealerInventory {
                         break;
                     }
                 } 
-                Pair<String, Integer> lastBet = betStack.pop();
-                reconcilePortfolioReservation(lastBet.getSecond());
                 refundWagerToInventory(player, lastBet.getSecond());
                 updateAllLore();
                  if (SoundHelper.getSoundSafely("UI.TOAST.IN", player) != null)player.playSound(player.getLocation(), Sound.UI_TOAST_IN,SoundCategory.MASTER, 3f, 1.0f);
@@ -1142,21 +1157,24 @@ private boolean isValidSlotPage2(int slot) {
      * <p>The adjustment is one persisted kernel operation. It never releases
      * the commitment before the remaining portfolio is safely recorded.
      */
-    private void reconcilePortfolioReservation(long removedStake) {
-        reconcilePortfolioReservation(
-            removedStake,
-            budgetSessionId + "-reduce-" + (++budgetOperationCounter));
+    private boolean reconcilePortfolioReservation(long removedStake, String operationId) {
+        return reconcilePortfolioReservation(removedStake, operationId, betStack);
     }
 
-    private void reconcilePortfolioReservation(long removedStake, String operationId) {
+    /**
+     * @param remaining the bets still on the table once {@code removedStake} is gone
+     * @return false only if a LIMITED dealer's reduction could not be saved; nothing changed then
+     */
+    private boolean reconcilePortfolioReservation(
+        long removedStake, String operationId, List<Pair<String, Integer>> remaining) {
         DealerBudgetService budget = plugin.getDealerBudgetService();
         if (budget == null || budgetCommitment == null || budgetCommitment.unlimited()) {
             budgetCommitment = null;
-            return;
+            return true;
         }
-        Exposure remainingExposure = betStack.isEmpty()
+        Exposure remainingExposure = remaining.isEmpty()
             ? Exposure.none()
-            : RouletteLiability.exposureOf(betStack);
+            : RouletteLiability.exposureOf(remaining);
         Commitment adjusted = budget.reduce(
             internalName,
             budgetCommitment,
@@ -1165,11 +1183,12 @@ private boolean isValidSlotPage2(int slot) {
             operationId);
         if (adjusted.isAccepted()) {
             budgetCommitment = adjusted.requiresSettlement() ? adjusted : null;
-        } else {
-            plugin.getLogger().severe("[NCCasino] Roulette could not persist an atomic"
-                + " dealer-budget reduction for '" + internalName + "'. The original"
-                + " reservation was retained for reconciliation.");
+            return true;
         }
+        plugin.getLogger().severe("[NCCasino] Roulette could not persist an atomic"
+            + " dealer-budget reduction for '" + internalName + "'. The original"
+            + " reservation was retained for reconciliation.");
+        return false;
     }
 
     private void denyPortfolioBet(Player player) {

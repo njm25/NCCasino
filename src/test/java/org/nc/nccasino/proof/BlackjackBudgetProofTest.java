@@ -43,8 +43,10 @@ class BlackjackBudgetProofTest {
             Player a = t.seat("A", 0);
             t.commit(a, 10);
             t.commit(a, 10);
-            assertEquals(0, t.ledger().compareTo(new BigDecimal("120")), "precondition: ledger 100 + 20 staked, got " + t.ledger());
-            assertEquals(0, t.reserved().compareTo(new BigDecimal("50")), "precondition: 2.5 x 20 reserved, got " + t.reserved());
+            // 10c escrow model: stakes are held in escrow, the ledger is the dealer's own money.
+            assertEquals(0, t.ledger().compareTo(new BigDecimal("100")), "precondition: ledger 100 (stakes escrowed), got " + t.ledger());
+            assertEquals(0, t.escrowed().compareTo(new BigDecimal("20")), "precondition: 20 in escrow, got " + t.escrowed());
+            assertEquals(0, t.reserved().compareTo(new BigDecimal("30")), "precondition: 1.5 x 20 net win reserved, got " + t.reserved());
 
             // A real write failure: the budget file's path becomes a non-empty directory,
             // so the store's temp-file-then-replace save cannot complete.
@@ -54,15 +56,25 @@ class BlackjackBudgetProofTest {
 
             t.click(a, BlackjackSlotLayout.UNDO_LAST_SLOT);
 
-            assertEquals(0, t.reserved().compareTo(new BigDecimal("50")),
-                "precondition: the reduction really failed to save (reserved still 50), got " + t.reserved());
+            assertEquals(0, t.reserved().compareTo(new BigDecimal("30")),
+                "precondition: the reduction really failed to save (reserved still 30), got " + t.reserved());
             double refunded = sum(t.deposits());
-            BigDecimal stakesCounted = t.ledger().subtract(new BigDecimal("100"));
+            BigDecimal stakesCounted = t.escrowed();
             double stillStaked = 20 - refunded;
             assertEquals(stillStaked, stakesCounted.doubleValue(), 0.001,
                 "BUG CW1: the failed budget reduction was only logged and the undo refunded " + refunded
-                    + "; the ledger still counts " + stakesCounted + " of player stakes while " + stillStaked
+                    + "; the budget still holds " + stakesCounted + " of player stakes while " + stillStaked
                     + " is actually staked (ledger " + t.ledger() + ")");
+            assertEquals(0, t.ledger().compareTo(new BigDecimal("100")), "the dealer's own money never moved");
+
+            // Once the file can be written again, the same undo goes through.
+            File block = new File(file, "block");
+            assertTrue(block.delete() && file.delete(), "unblocked the budget file path");
+            t.click(a, BlackjackSlotLayout.UNDO_LAST_SLOT);
+            assertEquals(10.0, sum(t.deposits()), 0.001, "the retried undo refunds the last 10");
+            assertEquals(0, t.escrowed().compareTo(new BigDecimal("10")), "10 still staked and escrowed");
+            assertEquals(0, t.reserved().compareTo(new BigDecimal("15")), "1.5 x 10 still reserved");
+            assertEquals(0, t.ledger().compareTo(new BigDecimal("100")));
         }
     }
 
@@ -86,6 +98,7 @@ class BlackjackBudgetProofTest {
             assertEquals(2, t.hands(a).size(), "precondition: first split made two hands");
             BigDecimal ledger1 = t.ledger();
             BigDecimal reserved1 = t.reserved();
+            BigDecimal escrow1 = t.escrowed();
             long firstId = t.hands(a).get(0).getHandId();
 
             t.click(a, BlackjackSlotLayout.ACTION_SPLIT_SLOT); // the original hand is 8,8 again
@@ -94,12 +107,19 @@ class BlackjackBudgetProofTest {
             assertEquals(150.0, sum(t.withdrawals()), 0.001, "precondition: the player paid 3 x 50");
             BigDecimal ledger2 = t.ledger();
             BigDecimal reserved2 = t.reserved();
+            BigDecimal escrow2 = t.escrowed();
             System.out.println("BJ1: ledger " + ledger0 + " -> " + ledger1 + " -> " + ledger2 + "; reserved " + reserved0
-                + " -> " + reserved1 + " -> " + reserved2 + "; hand ids " + t.hands(a).stream().map(h -> h.getHandId()).toList());
-            assertEquals(0, ledger2.subtract(ledger1).compareTo(new BigDecimal("50")),
-                "BUG BJ1: the second split of the same hand took the player's 50 but the dealer ledger moved by "
-                    + ledger2.subtract(ledger1) + " (" + ledger1 + " -> " + ledger2 + ") and the reservation by "
+                + " -> " + reserved1 + " -> " + reserved2 + "; escrowed " + escrow1 + " -> " + escrow2
+                + "; hand ids " + t.hands(a).stream().map(h -> h.getHandId()).toList());
+            // 10c escrow model: the stake goes to escrow (not the ledger), and
+            // the new hand reserves its own net win from the dealer's money.
+            assertEquals(0, escrow2.subtract(escrow1).compareTo(new BigDecimal("50")),
+                "BUG BJ1: the second split of the same hand took the player's 50 but escrow moved by "
+                    + escrow2.subtract(escrow1) + " (" + escrow1 + " -> " + escrow2 + ") and the reservation by "
                     + reserved2.subtract(reserved1) + " (" + reserved1 + " -> " + reserved2 + "): the third hand has no backing");
+            assertTrue(reserved2.subtract(reserved1).compareTo(new BigDecimal("50")) >= 0,
+                "BUG BJ1: the third hand's own net win (at least 1 x 50) is not reserved: " + reserved1 + " -> " + reserved2);
+            assertEquals(0, ledger2.compareTo(ledger1), "the dealer's own money does not move on a split");
         }
     }
 
@@ -118,8 +138,9 @@ class BlackjackBudgetProofTest {
             t.click(a, BlackjackSlotLayout.ACTION_SPLIT_SLOT);
             t.advance(5);
             assertEquals(1, t.hands(a).size(), "precondition: the failed debit made no split");
-            assertEquals(0, t.reserved().compareTo(new BigDecimal("125")),
-                "precondition: the split's reservation was refunded, only the opening 125 remains, got " + t.reserved());
+            assertEquals(0, t.reserved().compareTo(new BigDecimal("75")),
+                "precondition: the split's reservation was refunded, only the opening 1.5 x 50 = 75 remains, got " + t.reserved());
+            assertEquals(0, t.escrowed().compareTo(new BigDecimal("50")), "precondition: only the opening 50 in escrow");
 
             t.setNextWithdrawSucceeds(true);
             int attemptsBefore = t.withdrawals().size();
@@ -130,6 +151,7 @@ class BlackjackBudgetProofTest {
                 "BUG BJ4/E3: the retried split was refused (hands " + t.hands(a).size() + ", debit attempts on retry "
                     + (t.withdrawals().size() - attemptsBefore) + ", balance " + t.balance()
                     + ", reserved " + t.reserved() + "): the refunded reservation id was tombstoned and reused");
+            assertEquals(0, t.escrowed().compareTo(new BigDecimal("100")), "both hands' stakes in escrow, got " + t.escrowed());
         }
     }
 }

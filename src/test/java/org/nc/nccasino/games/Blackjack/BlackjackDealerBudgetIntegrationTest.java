@@ -36,7 +36,7 @@ class BlackjackDealerBudgetIntegrationTest {
     /**
      * @param dealerFunding the dealer's own live balance, deposited before
      *     any player action -- separate from the player's own stake, which
-     *     is credited automatically the instant a wager is reserved
+     *     is held in escrow (never in the live balance) while the bet is open
      */
     private DealerBudgetService attachLimitedBudget(
         BlackjackControllerTestSupport.Harness h, String baseline, int guaranteedRounds, long dealerFunding) {
@@ -93,9 +93,11 @@ class BlackjackDealerBudgetIntegrationTest {
 
             h.inventory.commitWagerForTest(alice, 10.0);
 
-            // 10 staked, up to 2.5x (25) reserved as the blackjack ceiling --
-            // only possible if the commit actually went through.
-            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(25L)));
+            // 10 staked and held in escrow; the blackjack net win (1.5x = 15)
+            // reserved -- only possible if the commit actually went through.
+            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(15L)));
+            assertEquals(0, service.store().escrowedTotal(h.internalName).compareTo(Money.of(10L)));
+            assertEquals(0, service.store().liveBalance(h.internalName).compareTo(Money.of(100L)));
         }
     }
 
@@ -117,9 +119,8 @@ class BlackjackDealerBudgetIntegrationTest {
 
             assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.ZERO),
                 "the reservation must be released once the wager is undone");
-            // The dealer's starting 100 plus nothing further -- the stake
-            // that was briefly credited on reserve went right back out with
-            // the refund settlement.
+            // The dealer's starting 100 plus nothing further -- the stake was
+            // only ever in escrow and went straight back to the player.
             assertEquals(0, service.store().liveBalance(h.internalName).compareTo(Money.of(100L)),
                 "an undone wager must leave the dealer exactly where it started");
         }
@@ -145,10 +146,11 @@ class BlackjackDealerBudgetIntegrationTest {
                 "the player must be debited exactly once");
             assertEquals(10.0, h.inventory.totalRoundRefundForPlayerForTest(alice.getUniqueId()),
                 "the wager ledger must record exactly one 10-stake increment");
-            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(25L)),
-                "the reservation must reflect one 10 stake (2.5x ceiling), not two");
-            assertEquals(0, service.store().liveBalance(h.internalName).compareTo(Money.of(110L)),
-                "the dealer must be credited the 10 stake exactly once");
+            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(15L)),
+                "the reservation must reflect one 10 stake (1.5x net win), not two");
+            assertEquals(0, service.store().escrowedTotal(h.internalName).compareTo(Money.of(10L)),
+                "the 10 stake must be escrowed exactly once");
+            assertEquals(0, service.store().liveBalance(h.internalName).compareTo(Money.of(100L)));
         }
     }
 
@@ -169,8 +171,9 @@ class BlackjackDealerBudgetIntegrationTest {
             assertEquals(980, h.currencyProvider.getBalance(alice, h.internalName));
             assertEquals(20.0, h.inventory.totalRoundRefundForPlayerForTest(alice.getUniqueId()),
                 "both chips must be recorded in the wager ledger");
-            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(50L)),
-                "the reservation must cover the combined 20 stake (2.5x ceiling)");
+            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(30L)),
+                "the reservation must cover the combined 20 stake (1.5x net win)");
+            assertEquals(0, service.store().escrowedTotal(h.internalName).compareTo(Money.of(20L)));
         }
     }
 
@@ -184,17 +187,18 @@ class BlackjackDealerBudgetIntegrationTest {
             h.click(alice, BlackjackSlotLayout.SEAT_SLOTS[0]);
 
             h.inventory.commitWagerForTest(alice, 10.0, "explicit-open-action-first");
-            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(25L)));
+            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(15L)));
 
             h.currencyProvider.setNextWithdrawSucceeds(false);
             h.inventory.commitWagerForTest(alice, 5.0, "explicit-open-action-second");
 
             assertEquals(10.0, h.inventory.totalRoundRefundForPlayerForTest(alice.getUniqueId()),
                 "the failed second chip must never join the wager ledger");
-            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(25L)),
+            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(15L)),
                 "the reservation must be rolled back to exactly the first, legitimate wager");
-            assertEquals(0, service.store().liveBalance(h.internalName).compareTo(Money.of(110L)),
-                "the dealer must retain only the first wager's real stake");
+            assertEquals(0, service.store().escrowedTotal(h.internalName).compareTo(Money.of(10L)),
+                "escrow must hold only the first wager's real stake");
+            assertEquals(0, service.store().liveBalance(h.internalName).compareTo(Money.of(100L)));
         }
     }
 
@@ -209,7 +213,7 @@ class BlackjackDealerBudgetIntegrationTest {
 
             h.inventory.commitWagerForTest(alice, 10.0, "explicit-open-action-undo-1");
             h.inventory.commitWagerForTest(alice, 5.0, "explicit-open-action-undo-2");
-            assertTrue(service.store().reservedTotal(h.internalName).compareTo(Money.of(25L)) > 0,
+            assertTrue(service.store().reservedTotal(h.internalName).compareTo(Money.of(15L)) > 0,
                 "sanity: the second chip must have grown the reservation beyond the first chip alone");
 
             h.click(alice, BlackjackSlotLayout.UNDO_ALL_SLOT);
@@ -218,6 +222,7 @@ class BlackjackDealerBudgetIntegrationTest {
                 "undo-all must release the entire pending opening reservation");
             assertEquals(0, service.store().liveBalance(h.internalName).compareTo(Money.of(100L)),
                 "undo-all must leave the dealer exactly where it started");
+            assertEquals(0, service.store().escrowedTotal(h.internalName).compareTo(Money.ZERO), "and nothing left in escrow");
             assertEquals(1000, h.currencyProvider.getBalance(alice, h.internalName),
                 "undo-all must return every committed chip to the player");
         }
@@ -260,8 +265,8 @@ class BlackjackDealerBudgetIntegrationTest {
 
             assertEquals(attempts + 1, h.currencyProvider.withdrawAttempts.size(), "round two's wager is debited");
             assertEquals(980, h.currencyProvider.getBalance(alice, h.internalName));
-            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(25L)),
-                "round two reserves its own 10 stake (2.5x ceiling)");
+            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(15L)),
+                "round two reserves its own 10 stake (1.5x net win)");
         }
     }
 
@@ -285,9 +290,11 @@ class BlackjackDealerBudgetIntegrationTest {
 
             assertEquals(990, h.currencyProvider.getBalance(alice, h.internalName), "the failed debit took nothing");
             assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(reservedBefore),
-                "the reservation is back to the undoubled hand's ceiling");
-            assertEquals(0, service.store().liveBalance(h.internalName).compareTo(Money.of(110L)),
-                "the dealer is not credited a stake it never received");
+                "the double's own reservation is released: back to the undoubled hand's net win");
+            assertEquals(0, service.store().escrowedTotal(h.internalName).compareTo(Money.of(10L)),
+                "escrow holds only the stake really taken");
+            assertEquals(0, service.store().liveBalance(h.internalName).compareTo(Money.of(100L)),
+                "the dealer's own money is untouched");
             playOutRound(h);
             assertBooksBalanced(h, service, alice);
         }
@@ -317,7 +324,8 @@ class BlackjackDealerBudgetIntegrationTest {
             assertEquals(20.0, owed, "both stakes are owed back");
             assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.ZERO));
             assertEquals(0, service.store().liveBalance(h.internalName).compareTo(Money.of(100L)),
-                "the dealer gives back exactly the 20 it was credited");
+                "the dealer's own money never moved: both 10s go back out of escrow");
+            assertEquals(0, service.store().escrowedTotal(h.internalName).compareTo(Money.ZERO));
         }
     }
 
@@ -366,9 +374,131 @@ class BlackjackDealerBudgetIntegrationTest {
         }
     }
 
+    // ---- 10c escrow model: doubles and insurance have their own reservations ----
+
+    /** Player 5+6, dealer 10+7 (stands); the double draws a 10 for 21 and wins 2x the doubled 20. */
+    private static List<Card> elevenAgainstSeventeen() {
+        List<Card> deck = new ArrayList<>(List.of(
+            new Card(Suit.SPADES, Rank.FIVE), new Card(Suit.HEARTS, Rank.TEN),
+            new Card(Suit.CLUBS, Rank.SIX), new Card(Suit.HEARTS, Rank.SEVEN)));
+        deck.addAll(flat(Rank.TEN));
+        return deck;
+    }
+
+    @Test
+    void aWonDoubleSettlesTheHandAndTheDoubleEachForItsOwnShare() {
+        try (BlackjackControllerTestSupport.Harness h = BlackjackControllerTestSupport.newHarness()) {
+            DealerBudgetService service = attachLimitedBudget(h, "1000", 1, 100L);
+            h.currencyProvider.setBalance(1000);
+            h.inventory.stackDeckForTest(elevenAgainstSeventeen());
+            Player alice = h.seatOnlinePlayer(UUID.randomUUID(), "Alice");
+            h.click(alice, BlackjackSlotLayout.SEAT_SLOTS[0]);
+            h.inventory.commitWagerForTest(alice, 10.0, "double-win-open");
+            h.inventory.beginStartTransitionForTest();
+            h.advanceToActionableTurn(20, 40);
+            h.click(alice, BlackjackSlotLayout.ACTION_DOUBLE_SLOT);
+
+            assertEquals(980, h.currencyProvider.getBalance(alice, h.internalName), "test setup: the double was paid");
+            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(25L)),
+                "the hand keeps its 1.5 x 10 and the double reserves its own 1 x 10");
+            assertEquals(0, service.store().escrowedTotal(h.internalName).compareTo(Money.of(20L)));
+            assertEquals(2, service.store().state(h.internalName).reservations().size(), "two reservations, not one grown");
+
+            playOutRound(h);
+            assertEquals(1020, h.currencyProvider.getBalance(alice, h.internalName), "test setup: the doubled 20 won 40");
+            assertBooksBalanced(h, service, alice);
+        }
+    }
+
+    @Test
+    void aDoubleWhoseDebitFailedCanBeRetried() {
+        try (BlackjackControllerTestSupport.Harness h = BlackjackControllerTestSupport.newHarness()) {
+            DealerBudgetService service = attachLimitedBudget(h, "1000", 1, 100L);
+            h.currencyProvider.setBalance(1000);
+            h.inventory.stackDeckForTest(elevenAgainstSeventeen());
+            Player alice = h.seatOnlinePlayer(UUID.randomUUID(), "Alice");
+            h.click(alice, BlackjackSlotLayout.SEAT_SLOTS[0]);
+            h.inventory.commitWagerForTest(alice, 10.0, "double-retry-open");
+            h.inventory.beginStartTransitionForTest();
+            h.advanceToActionableTurn(20, 40);
+
+            h.currencyProvider.setNextWithdrawSucceeds(false);
+            h.click(alice, BlackjackSlotLayout.ACTION_DOUBLE_SLOT);
+            assertEquals(990, h.currencyProvider.getBalance(alice, h.internalName), "test setup: the first double's debit failed");
+            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(15L)),
+                "the failed double's reservation is released");
+
+            h.currencyProvider.setNextWithdrawSucceeds(true);
+            h.click(alice, BlackjackSlotLayout.ACTION_DOUBLE_SLOT);
+
+            assertEquals(980, h.currencyProvider.getBalance(alice, h.internalName),
+                "the retried double is accepted under a new reservation id (not the tombstoned one)");
+            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(25L)));
+            playOutRound(h);
+            assertBooksBalanced(h, service, alice);
+        }
+    }
+
+    @Test
+    void insuranceWhoseDebitFailedCanBeRetried() {
+        try (BlackjackControllerTestSupport.Harness h = BlackjackControllerTestSupport.newHarness()) {
+            DealerBudgetService service = attachLimitedBudget(h, "1000", 1, 100L);
+            h.currencyProvider.setBalance(1000);
+            List<Card> deck = new ArrayList<>(List.of(
+                new Card(Suit.SPADES, Rank.SEVEN), new Card(Suit.HEARTS, Rank.ACE),
+                new Card(Suit.CLUBS, Rank.SEVEN), new Card(Suit.HEARTS, Rank.SEVEN)));
+            deck.addAll(flat(Rank.SEVEN));
+            h.inventory.stackDeckForTest(deck);
+            Player alice = h.seatOnlinePlayer(UUID.randomUUID(), "Alice");
+            h.click(alice, BlackjackSlotLayout.SEAT_SLOTS[0]);
+            h.inventory.commitWagerForTest(alice, 10.0, "insurance-retry-open");
+            h.inventory.beginStartTransitionForTest();
+            for (int i = 0; i < 40 && h.inventory.capturePhaseForTest() != BlackjackFrame.Phase.INSURANCE; i++) {
+                h.scheduler.advance(20);
+            }
+            assertEquals(BlackjackFrame.Phase.INSURANCE, h.inventory.capturePhaseForTest(), "test setup: insurance offered");
+
+            h.currencyProvider.setNextWithdrawSucceeds(false);
+            h.click(alice, BlackjackSlotLayout.INSURANCE_YES_SLOT);
+            assertEquals(990, h.currencyProvider.getBalance(alice, h.internalName), "test setup: the first insurance debit failed");
+            assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.of(15L)),
+                "the failed insurance reservation is released");
+
+            h.currencyProvider.setNextWithdrawSucceeds(true);
+            h.click(alice, BlackjackSlotLayout.INSURANCE_YES_SLOT);
+            assertEquals(985, h.currencyProvider.getBalance(alice, h.internalName),
+                "the retried insurance is accepted under a new reservation id");
+            // Everyone has decided, so the dealer peeks at once: a 7 in the hole,
+            // the insurance loses and its 5 moves from escrow to the dealer.
+            assertEquals(0, service.store().liveBalance(h.internalName).compareTo(Money.of(105L)),
+                "the retried insurance was reserved and settled as a loss: " + service.store().state(h.internalName));
+            assertEquals(0, service.store().escrowedTotal(h.internalName).compareTo(Money.of(10L)),
+                "only the hand's 10 is still in escrow");
+
+            playOutRound(h);
+            assertBooksBalanced(h, service, alice);
+        }
+    }
+
+    @Test
+    void aDoubledHandsPayoutIsSharedByStake() {
+        assertEquals(0, BlackjackInventory.doublePayoutShare(Money.of(40L), 10.0, 20.0).compareTo(Money.of(20L)));
+        assertEquals(0, BlackjackInventory.doublePayoutShare(Money.of(20L), 10.0, 20.0).compareTo(Money.of(10L)), "a push");
+        assertEquals(0, BlackjackInventory.doublePayoutShare(Money.ZERO, 10.0, 20.0).compareTo(Money.ZERO), "a loss");
+        assertEquals(0, BlackjackInventory.doublePayoutShare(Money.of(30L), 5.0, 15.0).compareTo(Money.of(10L)),
+            "an unequal double takes its stake's share");
+        assertEquals(0, BlackjackInventory.doublePayoutShare(Money.of(40L), 10.0, 0.0).compareTo(Money.ZERO),
+            "no wager: nothing to share");
+        assertTrue(BlackjackInventory.doublePayoutShare(Money.of(7L), 1.0, 3.0).compareTo(Money.of(7L)) <= 0,
+            "the share never exceeds the payout");
+    }
+
     /** After a settled round: nothing reserved, and the dealer moved by exactly what the player lost or won. */
     private static void assertBooksBalanced(BlackjackControllerTestSupport.Harness h, DealerBudgetService service, Player player) {
         assertEquals(0, service.store().reservedTotal(h.internalName).compareTo(Money.ZERO), "no reservation left");
+        assertEquals(0, service.store().escrowedTotal(h.internalName).compareTo(Money.ZERO), "nothing left in escrow");
+        assertTrue(service.store().shortfalls(h.internalName).isEmpty(),
+            "no shortfall: " + service.store().shortfalls(h.internalName));
         BigDecimal playerLoss = BigDecimal.valueOf(1000 - h.currencyProvider.getBalance(player, h.internalName));
         assertEquals(0, service.store().liveBalance(h.internalName).compareTo(Money.of(100L).add(playerLoss)),
             "dealer " + service.store().liveBalance(h.internalName) + " = 100 + the player's net loss " + playerLoss);

@@ -22,12 +22,25 @@ import java.util.concurrent.ConcurrentHashMap;
  * <ol>
  *   <li>{@link #admit} -- before taking money and before choosing any random
  *       outcome;
- *   <li>{@link #reserve} -- credits the stake and promises the worst case;
+ *   <li>{@link #reserve} -- holds the stake in escrow and reserves the bet's
+ *       largest net win from the dealer's own money;
  *   <li>{@link #increase} -- for a split, a double, another Roulette bet,
  *       another Mines tile;
  *   <li>{@link #settle}, {@link #releaseLoss} or {@link #refund} -- exactly
  *       once per commitment, however many times it is called.
  * </ol>
+ *
+ * <h2>The escrow model</h2>
+ *
+ * <p>A bet that is not finished is not part of the dealer's budget. Its stake
+ * is held aside in escrow, still the player's; the dealer reserves only that
+ * bet's own largest net win (payout minus stake), from its own unreserved
+ * money, with no credit for anyone's stake or for a hedge. A refund or an
+ * undo therefore hands the stake back and releases the reservation without
+ * ever touching the dealer's money, and cannot be refused for funding. Games
+ * still describe each commitment as an {@link Exposure} (stake, gross
+ * ceiling) and settle with the gross payout; the net figures are derived
+ * here and in {@link DealerBudgetStore}.
  *
  * <h2>Unlimited dealers</h2>
  *
@@ -203,8 +216,9 @@ public class DealerBudgetService {
     // ---- commitments -----------------------------------------------------
 
     /**
-     * Accepts a commitment: credits the stake and promises the worst-case
-     * payout, atomically and exactly once.
+     * Accepts a commitment: holds the stake in escrow and reserves the
+     * commitment's largest net win ({@link Exposure#maxHouseLoss()}) from the
+     * dealer's own money, atomically and exactly once.
      *
      * @param commitmentKey stable for this commitment -- a round id, a hand
      *     id, a spin number. Never a fresh random value per attempt, or the
@@ -236,9 +250,9 @@ public class DealerBudgetService {
             playerId,
             gameType,
             currency,
-            exposure.maxGrossPayout(),
+            exposure.maxHouseLoss(),
             Instant.now().getEpochSecond());
-        Reservation stored = store.creditAndReserve(reservation, exposure.stake());
+        Reservation stored = store.escrowAndReserve(reservation, exposure.stake());
         if (stored == null) {
             // Admitted a moment ago, so this is a write failure rather than a
             // funding one. Refuse: an unpersisted reservation would vanish at
@@ -313,8 +327,14 @@ public class DealerBudgetService {
         if (!settings.mode().isLimited()) {
             return Commitment.forUnlimitedDealer();
         }
-        if (totalExposureAfterIncrease != null
-            && totalExposureAfterIncrease.maxGrossPayout().compareTo(existing.amount()) < 0) {
+        if (totalExposureAfterIncrease == null || !totalExposureAfterIncrease.isNumericallySafe()) {
+            return Commitment.refused(AdmissionDecision.NUMERIC_LIMIT);
+        }
+        if (store.isLegacy(dealerInternalName, existing.id())) {
+            // Made under the pre-escrow rule by an earlier run; it may only settle.
+            return Commitment.refused(AdmissionDecision.CONFIGURATION_INVALID);
+        }
+        if (totalExposureAfterIncrease.maxHouseLoss().compareTo(existing.amount()) < 0) {
             // Not an increase. Lowering a reservation here would leave live
             // wagers without their backing; a returned stake goes through reduce().
             return Commitment.refused(AdmissionDecision.NUMERIC_LIMIT);
@@ -335,13 +355,13 @@ public class DealerBudgetService {
             ? store.adjustReservation(
                 dealerInternalName,
                 existing.id(),
-                totalExposureAfterIncrease.maxGrossPayout(),
+                totalExposureAfterIncrease.maxHouseLoss(),
                 additionalStake)
             : store.adjustReservation(
                 dealerInternalName,
                 existing.id(),
                 operationId,
-                totalExposureAfterIncrease.maxGrossPayout(),
+                totalExposureAfterIncrease.maxHouseLoss(),
                 additionalStake);
         return updated == null
             ? Commitment.refused(AdmissionDecision.PERSISTENCE_FAILED)
@@ -350,7 +370,11 @@ public class DealerBudgetService {
 
     /**
      * Atomically backs out one failed or returned stake while preserving the
-     * commitment identity and every wager that remains.
+     * commitment identity and every wager that remains: the stake leaves
+     * escrow and the reservation becomes the net win of what is still
+     * staked. Never touches the dealer's own money, so it is never refused
+     * for funding -- only a write failure (or a caller handing back more than
+     * is escrowed) makes it fail, in which case nothing changed.
      */
     public Commitment reduce(
         String dealerInternalName,
@@ -369,11 +393,15 @@ public class DealerBudgetService {
         if (reservation == null) {
             return Commitment.released();
         }
+        // A legacy (pre-escrow) reservation still measures its exposure gross.
+        BigDecimal remainingAmount = store.isLegacy(dealerInternalName, reservation.id())
+            ? remainingExposure.maxGrossPayout()
+            : remainingExposure.maxHouseLoss();
         ReservationAdjustment adjusted = store.reduceReservation(
             dealerInternalName,
             reservation.id(),
             operationId,
-            remainingExposure.maxGrossPayout(),
+            remainingAmount,
             stakeToRemove);
         if (!adjusted.success()) {
             return Commitment.refused(AdmissionDecision.PERSISTENCE_FAILED);
@@ -461,12 +489,11 @@ public class DealerBudgetService {
         }
         if (result.insolvent()) {
             plugin.getLogger().severe("[NCCasino] Dealer '" + dealer
-                + "' did not hold enough live balance to cover the full payout of "
-                + Money.store(payout) + " for commitment " + reservation.id()
-                + ". Its balance was floored at zero rather than driven negative, but real"
-                + " money left this dealer's economy with no backing. This requires manual"
-                + " reconciliation and almost certainly means an earlier exposure-calculation"
-                + " bug already let this dealer take on more risk than it could afford.");
+                + "' could not back the full payout of " + Money.store(payout)
+                + " for commitment " + reservation.id() + " from that bet's reservation."
+                + " The player was paid in full and the unbacked part was recorded as a"
+                + " shortfall for reconciliation. This almost certainly means the game's"
+                + " exposure calculation under-reserved this bet.");
         }
         if (result.status() == Settlement.Status.FAILED) {
             plugin.getLogger().severe("[NCCasino] Dealer '" + dealer
@@ -519,11 +546,14 @@ public class DealerBudgetService {
         return dealerInternalName + ": LIMITED"
             + " balance=" + Money.store(state.liveBalance())
             + " reserved=" + Money.store(state.reservedTotal())
+            + " escrowed=" + Money.store(state.escrowTotal())
             + " available=" + Money.store(state.available())
             + " baseline=" + Money.store(settings.underwritingBaseline())
             + " guaranteed-rounds=" + settings.guaranteedWorstCaseRounds()
             + " max-loss-per-round=" + Money.store(settings.maxHouseLossPerRound())
             + " refill=" + settings.refillMode()
-            + " open-commitments=" + state.reservations().size();
+            + " open-commitments=" + state.reservations().size()
+            + " legacy-commitments=" + state.legacyCount()
+            + " shortfalls=" + state.shortfalls().size();
     }
 }

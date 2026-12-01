@@ -226,8 +226,9 @@ class PaymentsCanWaitProofTest {
             // SlotsMachine.DealerBudgetUnderwriting.underwrite: reserve (stake 10 credited) before the debit.
             Commitment c = service.reserve("slots", player, "Slots", "session-spin-1", emerald, Exposure.of(10, 50));
             assertTrue(c.isAccepted(), "precondition: the spin was underwritten");
-            BigDecimal funded = Money.subtract(store.liveBalance("slots"), Money.of(10));
-            assertEquals(0, Money.of(100).compareTo(funded), "precondition: dealer funded with 100, stake 10 credited");
+            // 10c escrow model: the stake is held in escrow, not credited to the dealer's balance.
+            assertEquals(0, Money.of(100).compareTo(store.liveBalance("slots")), "precondition: dealer funded with 100");
+            assertEquals(0, Money.of(10).compareTo(store.escrowedTotal("slots")), "precondition: stake 10 escrowed");
 
             // The player's debit fails; cancel() refunds the stake out of the dealer -- but that write fails.
             File tmp = new File(data(), "dealer-budgets.yml.tmp");

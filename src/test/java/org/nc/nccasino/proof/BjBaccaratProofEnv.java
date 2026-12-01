@@ -172,6 +172,11 @@ public final class BjBaccaratProofEnv implements AutoCloseable {
         return budget.store().reservedTotal(dealer);
     }
 
+    /** Stakes of open bets held in escrow (the players' money, not in {@link #ledger}). */
+    public BigDecimal escrowed(String dealer) {
+        return budget.store().escrowedTotal(dealer);
+    }
+
     public Player player(String name, double balance) {
         UUID id = UUID.randomUUID();
         Player player = mock(Player.class);

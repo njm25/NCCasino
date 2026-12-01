@@ -24,6 +24,20 @@ import java.util.Set;
  *
  * <p>Everything else -- no double payment, no promised money spent twice, no
  * negative dealer -- follows from maintaining it on every operation.
+ *
+ * <h2>Escrow (schema version 3)</h2>
+ *
+ * <p>A bet that is not finished is not part of the dealer's money. Its stake
+ * is held aside as {@linkplain #escrowedStake escrow}, still the player's, and
+ * is never counted in {@link #liveBalance()}. Its reservation is that bet's
+ * own largest possible <em>net</em> win (payout minus stake), backed by the
+ * dealer's own balance alone -- never by another player's stake or by a
+ * hedge. So handing a stake back can never leave another bet uncovered.
+ *
+ * <p>A reservation loaded from a version 1 or 2 file was made under the old
+ * rule (its stake was credited into the live balance and its amount is the
+ * gross payout). It is marked {@linkplain #isLegacy legacy} and keeps that
+ * meaning until it settles; it carries no escrow.
  */
 public final class DealerBudgetState {
 
@@ -67,18 +81,28 @@ public final class DealerBudgetState {
     /** Reservation id -> reservation. Insertion-ordered so the file is stable. */
     private final Map<String, Reservation> reservations = new LinkedHashMap<>();
     /**
-     * Reservation id -> the stake that was credited when it was first
-     * created via {@link DealerBudgetStore#creditAndReserve}. The stake
-     * itself is never re-credited on a replay (the id already exists, so
-     * {@code creditAndReserve} returns early), but this lets a replay whose
-     * payload carries a genuinely different stake be <em>rejected</em>
-     * rather than silently accepted under the assumption it must be the
-     * same original request -- a reused id with a different stake is a bug
-     * signal worth refusing loudly, the same way a reused id with a
-     * different player/game/currency/exposure already is. Persisted
-     * alongside {@link #reservations} so this detection survives a restart.
+     * Legacy reservation id -> the total stake credited into {@link
+     * #liveBalance} under the pre-escrow rule (version 1/2 files only).
+     * Persisted with the reservation so a legacy reduction can never take
+     * back more than was credited. Escrow-rule reservations use {@link
+     * #escrowedStakes} instead.
      */
     private final Map<String, BigDecimal> creditedStakes = new LinkedHashMap<>();
+    /**
+     * Reservation id -> the stake held in escrow for it: the player's money,
+     * not yet the dealer's. Present for every reservation made under the
+     * escrow rule (schema version 3); absent for a {@linkplain #isLegacy
+     * legacy} one. Moves into {@link #liveBalance} only when the bet is lost,
+     * and goes back to the player on a refund or a push.
+     */
+    private final Map<String, BigDecimal> escrowedStakes = new LinkedHashMap<>();
+    /**
+     * Ids of reservations made under the pre-escrow rule (loaded from a
+     * version 1 or 2 file): their stake is already inside {@link #liveBalance}
+     * and their amount is the gross payout ceiling. They keep that meaning
+     * until they settle; no new reservation is ever legacy.
+     */
+    private final Set<String> legacyReservations = new LinkedHashSet<>();
     /**
      * Active reservation id -> awarded payout awaiting a durable ledger
      * settlement. Written before the reservation is removed, so a failed
@@ -88,7 +112,7 @@ public final class DealerBudgetState {
     /**
      * Settled reservation ids -> when they were settled (epoch seconds), so a
      * settled commitment cannot be recreated via {@link
-     * DealerBudgetStore#creditAndReserve}. Insertion-ordered so the oldest
+     * DealerBudgetStore#escrowAndReserve}. Insertion-ordered so the oldest
      * entry is always first, which is what {@link #tombstone} evicts once
      * {@link #MAX_TOMBSTONES} is exceeded.
      */
@@ -104,7 +128,7 @@ public final class DealerBudgetState {
      *
      * <p>Keyed by {@code reservationId} -- a settled reservation id is
      * tombstoned and can never be recreated (see {@link
-     * DealerBudgetStore#creditAndReserve}), so a given id can produce at most
+     * DealerBudgetStore#escrowAndReserve}), so a given id can produce at most
      * one shortfall ever, making the id a stable, unique identity for this
      * record. Unlike tombstones, this collection is <strong>never
      * bounded</strong> and never evicts: a shortfall is unresolved economic
@@ -194,6 +218,38 @@ public final class DealerBudgetState {
         return total;
     }
 
+    /** Every stake currently held in escrow for open bets; never part of {@link #liveBalance()}. */
+    public BigDecimal escrowTotal() {
+        BigDecimal total = Money.ZERO;
+        for (Map.Entry<String, BigDecimal> entry : escrowedStakes.entrySet()) {
+            if (reservations.containsKey(entry.getKey())) {
+                total = Money.add(total, entry.getValue());
+            }
+        }
+        return total;
+    }
+
+    /** The stake held in escrow for this reservation, or {@code null} for a legacy or unknown one. */
+    public BigDecimal escrowedStake(String reservationId) {
+        return reservationId == null ? null : escrowedStakes.get(reservationId);
+    }
+
+    /** Whether this reservation was made under the pre-escrow rule; see {@link #legacyReservations}. */
+    public boolean isLegacy(String reservationId) {
+        return reservationId != null && legacyReservations.contains(reservationId);
+    }
+
+    /** Number of open reservations still under the pre-escrow rule. */
+    public int legacyCount() {
+        int count = 0;
+        for (String id : legacyReservations) {
+            if (reservations.containsKey(id)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     /**
      * What may still be promised: the balance less what is already promised.
      * This, never {@link #liveBalance()}, is what an admission check looks at.
@@ -242,6 +298,22 @@ public final class DealerBudgetState {
         creditedStakes.put(reservationId, Money.clampNonNegative(stake));
     }
 
+    /** Sets the escrowed stake of an escrow-rule reservation. */
+    void setEscrowedStake(String reservationId, BigDecimal stake) {
+        if (reservationId == null || stake == null) {
+            return;
+        }
+        escrowedStakes.put(reservationId, Money.clampNonNegative(Money.of(stake)));
+    }
+
+    /** Marks a reservation as made under the pre-escrow rule. Load seam only. */
+    void markLegacy(String reservationId) {
+        if (reservationId != null) {
+            legacyReservations.add(reservationId);
+            escrowedStakes.remove(reservationId);
+        }
+    }
+
     /** Load seam: restores a credited-stake record read from disk. */
     void restoreCreditedStake(String reservationId, BigDecimal stake) {
         recordCreditedStake(reservationId, stake);
@@ -258,6 +330,8 @@ public final class DealerBudgetState {
         }
         operationsByReservation.remove(id);
         creditedStakes.remove(id);
+        escrowedStakes.remove(id);
+        legacyReservations.remove(id);
         settlementIntents.remove(id);
         return reservations.remove(id);
     }
@@ -409,6 +483,8 @@ public final class DealerBudgetState {
             copy.operationsByReservation.put(entry.getKey(), new LinkedHashSet<>(entry.getValue()));
         }
         copy.creditedStakes.putAll(creditedStakes);
+        copy.escrowedStakes.putAll(escrowedStakes);
+        copy.legacyReservations.addAll(legacyReservations);
         copy.settlementIntents.putAll(settlementIntents);
         copy.baselineInitializedAtEpochSeconds = baselineInitializedAtEpochSeconds;
         return copy;
@@ -430,6 +506,10 @@ public final class DealerBudgetState {
         }
         this.creditedStakes.clear();
         this.creditedStakes.putAll(snapshot.creditedStakes);
+        this.escrowedStakes.clear();
+        this.escrowedStakes.putAll(snapshot.escrowedStakes);
+        this.legacyReservations.clear();
+        this.legacyReservations.addAll(snapshot.legacyReservations);
         this.settlementIntents.clear();
         this.settlementIntents.putAll(snapshot.settlementIntents);
         this.baselineInitializedAtEpochSeconds = snapshot.baselineInitializedAtEpochSeconds;
@@ -448,6 +528,7 @@ public final class DealerBudgetState {
         return "DealerBudgetState[" + dealerInternalName
             + ", live=" + Money.store(liveBalance)
             + ", reserved=" + Money.store(reservedTotal())
+            + ", escrowed=" + Money.store(escrowTotal())
             + ", reservations=" + reservations.size() + "]";
     }
 }

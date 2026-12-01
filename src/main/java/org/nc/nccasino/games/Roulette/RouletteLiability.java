@@ -23,6 +23,18 @@ import java.util.List;
  * price the entire portfolio against all 37 results and take the maximum, using
  * the same {@link RoulettePayoutMath} a real spin settles with. 37 evaluations
  * of a handful of bets is trivial next to being wrong about money.
+ *
+ * <h2>What the dealer reserves (escrow model)</h2>
+ *
+ * <p>{@link #maxPossiblePayout} is the portfolio's real worst case, but it
+ * nets hedges against each other: red and black cannot both win, so the
+ * worst case of 100 on each is 200 gross on 200 staked, a net cost of 0. The
+ * dealer's reservation must not lean on that, because an Undo of one leg
+ * would otherwise leave the other leg uncovered. So the budget reserves each
+ * bet's <em>own</em> largest net win, priced alone against all 37 pockets
+ * with the same payout math, and adds them up ({@link #netWinReserve}): 35x
+ * a straight-up bet, 2x a dozen or row bet, 1x an even-money bet. Undoing a
+ * bet then always lowers the reservation by exactly that bet's own share.
  */
 final class RouletteLiability {
 
@@ -64,9 +76,44 @@ final class RouletteLiability {
         return total;
     }
 
-    /** This portfolio as the shared budget sees it. */
+    /**
+     * One bet's largest net win on any pocket, priced alone: its best gross
+     * payout less its own stake, never below zero.
+     */
+    static long netWinOfBet(Pair<String, Integer> bet) {
+        if (bet == null || bet.getSecond() == null) {
+            return 0L;
+        }
+        long best = 0L;
+        for (int result = 0; result < POCKETS; result++) {
+            best = Math.max(best, RoulettePayoutMath.payoutFor(bet.getFirst(), bet.getSecond(), result));
+        }
+        return Math.max(0L, best - bet.getSecond());
+    }
+
+    /**
+     * What the dealer reserves for this portfolio: the sum of every bet's own
+     * largest net win, with no credit for hedges (see the class comment).
+     */
+    static long netWinReserve(List<Pair<String, Integer>> bets) {
+        if (bets == null) {
+            return 0L;
+        }
+        long total = 0L;
+        for (Pair<String, Integer> bet : bets) {
+            total += netWinOfBet(bet);
+        }
+        return total;
+    }
+
+    /**
+     * This portfolio as the shared budget sees it: the whole stake, and a
+     * gross ceiling of stake plus {@link #netWinReserve}, so the budget's net
+     * figure ({@link Exposure#maxHouseLoss()}) is exactly the per-bet sum.
+     */
     static Exposure exposureOf(List<Pair<String, Integer>> bets) {
-        return Exposure.of(Money.of(totalStake(bets)), Money.of(maxPossiblePayout(bets)));
+        long stake = totalStake(bets);
+        return Exposure.of(Money.of(stake), Money.of(stake + netWinReserve(bets)));
     }
 
     /**
@@ -76,9 +123,8 @@ final class RouletteLiability {
      * <p>Used to decide before taking the bet, so a bet that would push the
      * portfolio past what the dealer can cover is refused while the player
      * still has their money. The returned exposure is the whole updated
-     * portfolio, not the increment -- the dealer must cover the total, and a
-     * new bet can raise the worst case by more than its own payout by
-     * combining with bets already on the table.
+     * portfolio, not the increment; under the per-bet rule it is the old
+     * reservation plus exactly the new bet's own net win.
      */
     static Exposure exposureAfterAdding(
         List<Pair<String, Integer>> currentBets, String betType, int wagerAmount) {

@@ -265,6 +265,18 @@ public class BlackjackInventory extends DealerInventory implements TerminableSes
     private final Map<UUID, org.nc.nccasino.budget.Commitment> insuranceBudgetCommitments = new HashMap<>();
     private final String budgetSessionId = java.util.UUID.randomUUID().toString();
     private long doubleBudgetAttempts = 0;
+    /** Attempt counters for split and insurance reservations: a refunded (failed) attempt's id is tombstoned, so a retry needs a new one. */
+    private long splitBudgetAttempts = 0;
+    private long insuranceBudgetAttempts = 0;
+    /**
+     * Each Double Down's own dealer-budget reservation, keyed by the doubled
+     * hand's id: the extra stake in escrow and its own net win (1x, since a
+     * doubled hand cannot be a natural). Kept apart from the hand's own
+     * reservation so neither ever borrows from the other.
+     */
+    private final Map<Long, org.nc.nccasino.budget.Commitment> doubleBudgetCommitments = new HashMap<>();
+    /** The extra stake each {@link #doubleBudgetCommitments} entry holds, to split the hand's payout between the two. */
+    private final Map<Long, Double> doubleBudgetStakes = new HashMap<>();
     /**
      * Bounded at-most-once guard for opening-wager click actions (chip
      * commit and cursor-drag commit). The durable budget store also rejects
@@ -889,26 +901,23 @@ private void registerListener() {
     }
 
     /**
-     * Undoes the growth {@link #ensureDoubleCovered} applied for a double whose
-     * debit then failed: the reservation goes back to its pre-double ceiling and
-     * the stake it credited the dealer for is taken back, in one persisted step.
+     * Hands back the reservation {@link #ensureDoubleCovered} opened for a
+     * double whose debit then failed: its stake leaves escrow (it was never
+     * taken) and its reservation is released. Never touches the dealer's own
+     * money; a failed write is retried by the budget service.
      */
-    private void rollbackDoubleGrowth(BlackjackHand hand, org.nc.nccasino.budget.Commitment beforeDouble, double failedStake) {
+    private void rollbackDoubleReservation(BlackjackHand hand, double failedStake) {
+        org.nc.nccasino.budget.Commitment doubled = doubleBudgetCommitments.remove(hand.getHandId());
+        doubleBudgetStakes.remove(hand.getHandId());
         org.nc.nccasino.budget.DealerBudgetService budget = plugin.getDealerBudgetService();
-        org.nc.nccasino.budget.Commitment grown = handBudgetCommitments.get(hand.getHandId());
-        if (budget == null || beforeDouble == null || grown == null || grown.unlimited() || grown == beforeDouble) {
+        if (budget == null || doubled == null) {
             return;
         }
-        org.nc.nccasino.budget.Exposure previous = org.nc.nccasino.budget.Exposure.of(
-            org.nc.nccasino.budget.Money.of(hand.getWager()), beforeDouble.reservedAmount());
-        org.nc.nccasino.budget.Commitment adjusted = budget.reduce(
-            internalName, grown, previous, org.nc.nccasino.budget.Money.of(failedStake),
-            hand.getHandId() + "-double-rollback-" + doubleBudgetAttempts);
-        if (adjusted.isAccepted()) {
-            handBudgetCommitments.put(hand.getHandId(), adjusted.requiresSettlement() ? adjusted : beforeDouble);
-        } else {
-            plugin.getLogger().severe("[NCCasino] Blackjack could not roll back a failed Double Down's"
-                + " dealer-budget growth for '" + internalName + "'. The grown reservation was kept.");
+        org.nc.nccasino.budget.Settlement result =
+            budget.refund(internalName, doubled, org.nc.nccasino.budget.Money.of(failedStake));
+        if (result.status() == org.nc.nccasino.budget.Settlement.Status.FAILED) {
+            plugin.getLogger().severe("[NCCasino] Blackjack could not save the release of a failed Double Down's"
+                + " dealer-budget reservation for '" + internalName + "'. It will be retried.");
         }
     }
 
@@ -964,14 +973,14 @@ private void registerListener() {
         Material material = plugin.getCurrency(internalName);
         org.nc.nccasino.payout.BankedCurrency currency = new org.nc.nccasino.payout.BankedCurrency(
             currencyMode, material == null ? null : material.name(), currencyName);
-        // Keyed by the parent hand's own stable id, not an incrementing
-        // counter: a hand can only split once, so this id is deterministic
-        // for that one split action and a duplicated call reuses it (the
-        // store's replay-idempotency then applies) instead of minting a
-        // second reservation and a second stake credit.
+        // One id per attempt: the same hand can split again after a resplit
+        // (BJ1), and a split whose debit failed was refunded and its id
+        // tombstoned, so a retry must not reuse it (BJ4). A duplicated click
+        // is stopped by the turn state before it gets here.
         org.nc.nccasino.budget.Commitment result = budget.reserve(
             internalName, playerId, "Blackjack",
-            budgetSessionId + "-split-" + splittingHand.getHandId(), currency, exposure);
+            budgetSessionId + "-split-" + splittingHand.getHandId() + "-" + (++splitBudgetAttempts),
+            currency, exposure);
         if (!result.isAccepted()) {
             switch (plugin.getPreferences(playerId).getMessageSetting()) {
                 case STANDARD, VERBOSE -> player.sendMessage(text(player, "blackjack.dealer-cannot-cover"));
@@ -996,31 +1005,35 @@ private void registerListener() {
     }
 
     /**
-     * Checks and, if covered, grows one hand's existing reservation to
-     * cover a double. Denies before the double's debit moves any
-     * currency. A doubled hand can never be a natural (it has exactly
-     * three cards), so its ceiling is the plain win multiplier, never the
-     * blackjack one -- see {@link BlackjackLiability#doubledHand}.
+     * Checks and, if covered, opens the double's own reservation: the extra
+     * stake held in escrow and its own net win. A doubled hand can never be a
+     * natural (it has exactly three cards), so that net win is 1x the extra
+     * stake -- see {@link BlackjackLiability#doubleIncrease}. The hand's own
+     * reservation is left exactly as it was. Denies before the double's debit
+     * moves any currency.
      */
     private boolean ensureDoubleCovered(Player player, UUID playerId, BlackjackHand hand, double additionalStake) {
         org.nc.nccasino.budget.DealerBudgetService budget = plugin.getDealerBudgetService();
         if (budget == null) {
             return true;
         }
-        org.nc.nccasino.budget.Commitment existing = handBudgetCommitments.get(hand.getHandId());
-        if (existing == null) {
+        if (handBudgetCommitments.get(hand.getHandId()) == null) {
             // Unlimited dealer, or this hand was never tracked (e.g. the
-            // budget service was absent when it was opened) -- nothing to grow.
+            // budget service was absent when it was opened) -- nothing to back.
             return true;
         }
-        org.nc.nccasino.budget.Exposure totalExposure = itemSafeExposure(
-            org.nc.nccasino.games.Blackjack.BlackjackLiability.doubledHand(hand.getWager() + additionalStake));
-        // One id per attempt: a double whose debit then fails is rolled back
-        // (rollbackDoubleGrowth), and a retry must grow the reservation again
-        // rather than be taken for a replay of the failed attempt.
-        String operationId = hand.getHandId() + "-double-" + (++doubleBudgetAttempts);
-        org.nc.nccasino.budget.Commitment result = budget.increase(
-            internalName, existing, totalExposure, org.nc.nccasino.budget.Money.of(additionalStake), operationId);
+        org.nc.nccasino.budget.Exposure exposure = itemSafeExposure(
+            org.nc.nccasino.games.Blackjack.BlackjackLiability.doubleIncrease(additionalStake));
+        Material material = plugin.getCurrency(internalName);
+        org.nc.nccasino.payout.BankedCurrency currency = new org.nc.nccasino.payout.BankedCurrency(
+            currencyMode, material == null ? null : material.name(), currencyName);
+        // One id per attempt: a double whose debit then fails is released
+        // (rollbackDoubleReservation) and its id tombstoned, so a retry needs
+        // a fresh one rather than being taken for a replay.
+        org.nc.nccasino.budget.Commitment result = budget.reserve(
+            internalName, playerId, "Blackjack",
+            budgetSessionId + "-double-" + hand.getHandId() + "-" + (++doubleBudgetAttempts),
+            currency, exposure);
         if (!result.isAccepted()) {
             switch (plugin.getPreferences(playerId).getMessageSetting()) {
                 case STANDARD, VERBOSE -> player.sendMessage(text(player, "blackjack.dealer-cannot-cover"));
@@ -1032,7 +1045,10 @@ private void registerListener() {
             }
             return false;
         }
-        handBudgetCommitments.put(hand.getHandId(), result);
+        if (result.requiresSettlement()) {
+            doubleBudgetCommitments.put(hand.getHandId(), result);
+            doubleBudgetStakes.put(hand.getHandId(), additionalStake);
+        }
         return true;
     }
 
@@ -1060,9 +1076,12 @@ private void registerListener() {
         // offered once an opening hand exists).
         BlackjackHand activeHand = activeHand(playerId);
         String handAnchor = activeHand == null ? "player-" + playerId : String.valueOf(activeHand.getHandId());
+        // Plus an attempt counter: insurance whose debit failed stays
+        // clickable, and its refunded id is tombstoned, so a retry needs a
+        // new one. A second purchase is stopped by insuranceDecided.
         org.nc.nccasino.budget.Commitment result = budget.reserve(
             internalName, playerId, "Blackjack",
-            budgetSessionId + "-insurance-" + handAnchor, currency, exposure);
+            budgetSessionId + "-insurance-" + handAnchor + "-" + (++insuranceBudgetAttempts), currency, exposure);
         if (!result.isAccepted()) {
             switch (plugin.getPreferences(playerId).getMessageSetting()) {
                 case STANDARD, VERBOSE -> player.sendMessage(text(player, "blackjack.dealer-cannot-cover"));
@@ -1078,17 +1097,56 @@ private void registerListener() {
         return true;
     }
 
-    /** Settles one hand's reservation and drops it, exactly once. */
+    /**
+     * Settles one hand's reservation -- and its Double Down's, if it has one
+     * -- and drops them, exactly once each. {@code payout} is the whole hand's
+     * gross payout; a doubled hand's is split by stake, so each reservation
+     * settles its own share ({@link #doublePayoutShare}).
+     */
     private void settleHandBudget(BlackjackHand hand, java.math.BigDecimal payout) {
         org.nc.nccasino.budget.DealerBudgetService budget = plugin.getDealerBudgetService();
-        org.nc.nccasino.budget.Commitment commitment = handBudgetCommitments.get(hand.getHandId());
-        if (budget == null || commitment == null) {
+        long handId = hand.getHandId();
+        org.nc.nccasino.budget.Commitment commitment = handBudgetCommitments.get(handId);
+        org.nc.nccasino.budget.Commitment doubled = doubleBudgetCommitments.get(handId);
+        if (budget == null || (commitment == null && doubled == null)) {
             return;
         }
-        org.nc.nccasino.budget.Settlement result = budget.settle(internalName, commitment, payout);
-        if (result.status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
-            handBudgetCommitments.remove(hand.getHandId());
+        java.math.BigDecimal doubleShare = doubled == null
+            ? org.nc.nccasino.budget.Money.ZERO
+            : doublePayoutShare(payout, doubleBudgetStakes.getOrDefault(handId, 0.0), hand.getWager());
+        java.math.BigDecimal handShare = org.nc.nccasino.budget.Money.subtract(
+            org.nc.nccasino.budget.Money.of(payout), doubleShare);
+        if (commitment != null) {
+            org.nc.nccasino.budget.Settlement result = budget.settle(internalName, commitment, handShare);
+            if (result.status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
+                handBudgetCommitments.remove(handId);
+            }
         }
+        if (doubled != null) {
+            org.nc.nccasino.budget.Settlement result = budget.settle(internalName, doubled, doubleShare);
+            if (result.status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
+                doubleBudgetCommitments.remove(handId);
+                doubleBudgetStakes.remove(handId);
+            }
+        }
+    }
+
+    /**
+     * The part of a doubled hand's gross payout that belongs to the double's
+     * own stake: {@code payout * doubleStake / handWager}, rounded down to the
+     * ledger's scale and never above the payout. A doubled hand only ever
+     * pays 0x, 1x or 2x, so with the usual equal stakes this is exactly half.
+     */
+    static java.math.BigDecimal doublePayoutShare(java.math.BigDecimal payout, double doubleStake, double handWager) {
+        java.math.BigDecimal whole = org.nc.nccasino.budget.Money.of(payout);
+        if (handWager <= 0.0 || doubleStake <= 0.0) {
+            return org.nc.nccasino.budget.Money.ZERO;
+        }
+        java.math.BigDecimal share = whole
+            .multiply(org.nc.nccasino.budget.Money.of(doubleStake))
+            .divide(org.nc.nccasino.budget.Money.of(handWager), org.nc.nccasino.budget.Money.SCALE,
+                java.math.RoundingMode.DOWN);
+        return org.nc.nccasino.budget.Money.min(org.nc.nccasino.budget.Money.of(share), whole);
     }
 
     /** Settles one player's insurance reservation and drops it, exactly once. */
@@ -2714,13 +2772,13 @@ private void registerListener() {
      * applied for a chip whose debit then failed. The remaining wager and the
      * removed fictional credit are reconciled in one persisted transaction.
      */
-    private void rollbackOpeningWagerGrowth(
+    private boolean rollbackOpeningWagerGrowth(
         UUID playerId, double newTotalWager, double failedAmount, String operationId) {
         org.nc.nccasino.budget.DealerBudgetService budget = plugin.getDealerBudgetService();
         org.nc.nccasino.budget.Commitment commitment = pendingOpeningBudgetCommitment.get(playerId);
         if (budget == null || commitment == null || commitment.unlimited()) {
             pendingOpeningBudgetCommitment.remove(playerId);
-            return;
+            return true;
         }
         double previousTotal = newTotalWager - failedAmount;
 
@@ -2743,11 +2801,12 @@ private void registerListener() {
             } else {
                 pendingOpeningBudgetCommitment.remove(playerId);
             }
-        } else {
-            plugin.getLogger().severe("[NCCasino] Blackjack could not persist an atomic"
-                + " dealer-budget reduction for '" + internalName + "'. The original"
-                + " reservation was retained for reconciliation.");
+            return true;
         }
+        plugin.getLogger().severe("[NCCasino] Blackjack could not persist an atomic"
+            + " dealer-budget reduction for '" + internalName + "'. The original"
+            + " reservation was retained for reconciliation.");
+        return false;
     }
 
     /**
@@ -5296,7 +5355,6 @@ private void handleDoubleDown(Player player) {
             return;
         }
 
-        org.nc.nccasino.budget.Commitment beforeDouble = handBudgetCommitments.get(hand.getHandId());
         if (!ensureDoubleCovered(player, playerId, hand, currentBet)) {
             playerTurnActive.put(playerId, true);
             repaintActionsForCurrentPlayer();
@@ -5312,7 +5370,7 @@ private void handleDoubleDown(Player player) {
         // (or any other provider) can still fail here. Nothing about the
         // hand may change unless this actually succeeds.
         if (!tryRemoveWager(player, currentBet)) {
-            rollbackDoubleGrowth(hand, beforeDouble, currentBet);
+            rollbackDoubleReservation(hand, currentBet);
             switch(plugin.getPreferences(player.getUniqueId()).getMessageSetting()){
                 case STANDARD:{
                     if (!WagerGate.refusedLastCheck(player)) player.sendMessage(text(player, "blackjack.wager-transaction-failed")); // the bank gate already said why
@@ -6984,6 +7042,28 @@ private void removePlayerData(UUID playerId) {
         java.util.Deque<Double> increments = pregameWagerIncrements.get(playerId);
 
         if (increments != null && !increments.isEmpty()) {
+            // Pops and refunds exactly the most recently *committed*
+            // increment -- never a pending, uncommitted selection.
+            double lastBet = BlackjackWagerLedger.undoLast(increments);
+            // The pending opening reservation still reflects the full
+            // pre-undo total; shrink it to what remains, before the refund.
+            // Under the escrow model this is never refused for funding; it
+            // fails only if the budget file cannot be written, and then the
+            // chip goes back on the bet and nothing is refunded (CW1).
+            if (!rollbackOpeningWagerGrowth(
+                playerId, BlackjackWagerLedger.total(increments) + lastBet, lastBet,
+                budgetSessionId + "-undo-last-" + java.util.UUID.randomUUID())) {
+                BlackjackWagerLedger.commit(increments, lastBet);
+                switch (plugin.getPreferences(playerId).getMessageSetting()) {
+                    case STANDARD, VERBOSE -> player.sendMessage(text(player, "blackjack.invalid-action"));
+                    case NONE -> {
+                    }
+                }
+                if (SoundHelper.getSoundSafely("entity.villager.no", player) != null) {
+                    player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, SoundCategory.MASTER, 1.0f, 1.0f);
+                }
+                return;
+            }
             switch(plugin.getPreferences(player.getUniqueId()).getMessageSetting()){
                 case STANDARD:{
                     break;}
@@ -6996,17 +7076,6 @@ private void removePlayerData(UUID playerId) {
                     break;
                 }
             }
-            // Pops and refunds exactly the most recently *committed*
-            // increment -- never a pending, uncommitted selection.
-            double lastBet = BlackjackWagerLedger.undoLast(increments);
-            // The pending opening reservation still reflects the full
-            // pre-undo total; shrink it to what remains (reusing the same
-            // refund-then-reopen reconciliation a failed chip debit uses,
-            // since the math is identical: everything currently credited is
-            // refunded, then re-reserved for exactly what is still staked).
-            rollbackOpeningWagerGrowth(
-                playerId, BlackjackWagerLedger.total(increments) + lastBet, lastBet,
-                budgetSessionId + "-undo-last-" + java.util.UUID.randomUUID());
 
              if (SoundHelper.getSoundSafely("ui.toast.in", player) != null)player.playSound(player.getLocation(), Sound.UI_TOAST_IN, 3f, 1.0f);
              if (SoundHelper.getSoundSafely("ui.toast.out", player) != null)player.playSound(player.getLocation(), Sound.UI_TOAST_OUT, 3f, 1.0f);

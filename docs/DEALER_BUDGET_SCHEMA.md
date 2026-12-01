@@ -12,7 +12,7 @@ Dealer economics are deliberately split from dealer configuration.
 | Where | What it holds | Who writes it |
 | --- | --- | --- |
 | `config.yml` → `dealers.<name>.budget` | Risk *policy*: mode, underwriting baseline, guaranteed rounds, refill settings | An administrator |
-| `data/dealer-budgets.yml` | *Money*: live balance, active reservations, refill clock | NCCasino |
+| `data/dealer-budgets.yml` | *Money*: live balance, active reservations, escrowed stakes, refill clock | NCCasino |
 
 Editing policy never moves a balance, and a balance change never rewrites
 configuration. NCCasino does not rewrite `config.yml` because a value in it is
@@ -53,10 +53,63 @@ configuration path, and never damage stored balances:
   wipes or reduces a funded dealer.
 - A `refill-period` shorter than 60s clamps to 60s.
 
+## The escrow model (version 3)
+
+A bet that is not finished is not part of the dealer's budget.
+
+- **Placing a bet.** The stake is held aside in *escrow*. It is still the
+  player's money and is never counted in `live-balance`. The dealer reserves
+  that bet's own largest possible **net** win (payout minus stake) from its
+  *own* unreserved money: `live-balance - reserved`. There is no credit for
+  this stake, for another player's stake, or for a hedge (Red and Black, Player
+  and Banker are each reserved in full). If the dealer's own money cannot cover
+  the net win, the bet is refused before anything is taken.
+- **Undo, refund, teardown refund, disconnect refund.** The stake leaves
+  escrow back to the player and that bet's reservation is released. This never
+  touches the dealer's own money, so the budget can never refuse it for
+  funding. The only way it can fail is a failed write of the budget file; an
+  Undo then leaves the bet on the table and tells the player (nothing is handed
+  back that the books do not record). A refund through `settle`/`refund` that
+  fails to write is held in memory and retried before the dealer accepts any
+  new bet.
+- **Settlement.** With `S` the escrowed stake, `R` the reservation and `P` the
+  gross payout:
+  - `P <= S` (loss, push, partial return): the player gets `P` out of escrow,
+    the rest (`S - P`) moves into `live-balance`.
+  - `P > S` (win): the player gets `S` back from escrow plus the net win
+    `P - S` debited from `live-balance`, but never more than `R`. Anything
+    beyond `R` is recorded as a **shortfall** (below); the player is still paid
+    in full.
+
+The invariant is unchanged and now simpler to keep: `reserved <= live-balance`,
+and the escrow total is exactly the sum of the stakes of the bets that are
+still open.
+
+### Each game's net-win figure
+
+Games still describe a commitment as an `Exposure(stake, gross ceiling)` and
+settle with the gross payout; the store derives the net part.
+
+| Game | Reservation (net win) | Notes |
+| --- | --- | --- |
+| Roulette | Sum over the player's bets of each bet's own best net win, priced alone against all 37 pockets: straight-up 35x, dozen/row 2x, even-money 1x | Hedges are not netted. Undo lowers it by exactly the undone bet's share. One reservation per player table. |
+| Baccarat | Sum over options of each option's own best net win: Player 1x, Banker 0.95x, Tie 8x, each pair 11x | A Tie returns Player/Banker stakes (net 0). Item mode rounds the gross ceiling up to a whole item. |
+| Blackjack opening hand | 1.5x the hand's stake | A natural pays 3:2. |
+| Blackjack split hand | 1.5x, or 1x when a split 21 is not a blackjack | Own reservation per split, id with an attempt counter. |
+| Blackjack double | 1x the extra stake | Own reservation per double, id with an attempt counter. A doubled hand cannot be a natural. Its payout is split between the hand's and the double's reservations by stake. |
+| Blackjack insurance | 2x the insurance stake | Own reservation, id with an attempt counter. |
+| Mines | Next cash-out value minus the stake | Grows tile by tile with no new stake. |
+| Dragon Descent | Next floor's pot minus the stake | Grows floor by floor. |
+| Coin Flip, Rock Paper Scissors | Next round's pot minus the original stake | Grows round by round. |
+| Slots | Top possible payout of the spin minus the spin's total bet | One reservation per spin attempt. |
+
+A pending payout, a progressive pot already won, and any delivery retry do not
+touch the budget again: settlement happens once, when the result is awarded.
+
 ## `data/dealer-budgets.yml`
 
 ```yaml
-version: 2
+version: 3
 dealers:
   highroller:
     live-balance: "1000.000000"
@@ -66,8 +119,8 @@ dealers:
     - id: "highroller|<player-uuid>|spin-7"
       player: "<player-uuid>"
       game: "Slots"
-      amount: "250.000000"
-      credited-stake: "25.000000"
+      amount: "225.000000"          # the bet's largest net win
+      escrowed-stake: "25.000000"   # the player's stake, held aside
       applied-operations:
       - "session-7-operation-1"
       - "session-7-reduce-2"
@@ -92,6 +145,48 @@ reservation. `shortfalls` is new in version 2 (see below). A version-1 file
 empty -- both additions are purely additive and never invalidate an older
 file.
 
+### Migration from version 1 or 2
+
+Every reservation in a version 1 or 2 file was made under the old rule: its
+stake was credited into `live-balance` when the bet was placed, and its
+`amount` is the gross payout ceiling. On load each one is marked **legacy** and
+keeps exactly that meaning until it settles (settlement debits the whole
+payout, bounded so other reservations stay covered; a reduction takes the
+returned stake back out of `live-balance`, never more than its
+`credited-stake`; it cannot be grown). It carries no escrow. Every new bet uses
+escrow. The first write after loading saves `version: 3`; a legacy row is
+written as:
+
+```yaml
+    - id: "highroller|<player-uuid>|spin-6"
+      amount: "250.000000"          # gross, old meaning
+      legacy: true
+      credited-stake: "25.000000"
+```
+
+A file with no open reservations simply upgrades: nothing in it changes
+meaning. In practice a legacy reservation only exists after a crash (a clean
+stop settles every round), and the startup sweep closes it before any game
+opens (see Recovery), with its old meaning. Each step is restart-safe: until
+the first version-3 write lands, the file is still a valid version-2 file and
+is migrated again on the next start.
+
+A version-3 escrow row without a readable `escrowed-stake` (a hand edit) loads
+with escrow 0 and a warning; its reservation is still honored.
+
+### Downgrade risk
+
+An older NCCasino jar reading a version-3 file does not know `escrowed-stake`
+or `legacy`. It treats every open reservation as old-rule: at its startup it
+closes them, releasing one without a recorded result with nothing paid (the
+escrowed stake is then in neither the player's nor the dealer's books) and
+debiting the whole recorded payout for one with a result (the stake part is
+then debited from the dealer although it was never in its balance). Both
+errors understate the dealer, never overstate it, and it rewrites the file as
+version 2 without the escrow fields. Balances, tombstones and shortfalls are
+read correctly. **Downgrade only after a clean stop**: with no open
+reservations a version-3 file means exactly the same thing to an older jar.
+
 ### Why amounts are strings
 
 Every monetary value is a plain decimal string, not a YAML number. A YAML
@@ -108,10 +203,11 @@ Reservation ids contain `|` and may contain `.`, both of which a Bukkit
 configuration path would split. Storing them as a list avoids escaping
 entirely.
 
-Each active reservation also carries its total `credited-stake` and the
-`applied-operations` identities already used to grow or reduce it. These
-fields make partial rollback and adjustment replay-safe across reloads. They
-leave the file with the reservation when it settles.
+Each active reservation also carries its `escrowed-stake` (or, for a legacy
+one, `legacy: true` and its `credited-stake`) and the `applied-operations`
+identities already used to grow or reduce it. These fields make partial
+rollback and adjustment replay-safe across reloads. They leave the file with
+the reservation when it settles.
 
 `settlement-payout` is a two-phase recovery marker. It is absent during an
 ordinary open wager. Once a result is awarded, the exact payout is persisted
@@ -185,19 +281,20 @@ operation, including operations that fail partway.
 
 ### Settling one commitment never weakens another's backing
 
-`settle` never debits more than what is left of `liveBalance` once every
-*other* still-active reservation is left fully covered — never the whole
-`liveBalance`. Concretely, if a dealer holds 500 live with reservation A at
-300 and reservation B at 200, and A is settled for a (buggy, oversized)
-payout of 999, at most 300 can be paid out of the dealer's economy: B's 200
-remains fully backed afterward, live balance ends at 200, and the invariant
-above holds throughout. The player is still paid the full 999 by the
-game/delivery layer regardless — `Settlement.paid()` is never reduced — but
-699 of that payout had no backing in the dealer's economy. That gap is
-recorded as a **shortfall** (see below) rather than silently absorbed by
-starving another player's reservation or by flooring the whole dealer to
-zero. This is what stops a single oversized settlement from ever producing
-`reservedTotal > liveBalance`.
+`settle` never debits more than the settled bet's own reservation, and never
+more than what is left of `liveBalance` once every *other* still-active
+reservation is left fully covered. Concretely, if a dealer holds 500 live with
+reservation A at 300 and reservation B at 200 (no stakes), and A is settled for
+a (buggy, oversized) payout of 999, at most 300 is paid out of the dealer's
+economy: B's 200 remains fully backed afterward, live balance ends at 200, and
+the invariant above holds throughout. The player is still paid the full 999 by
+the game/delivery layer regardless — `Settlement.paid()` is never reduced — but
+699 of that payout had no backing. That gap is recorded as a **shortfall** (see
+below) rather than silently absorbed by starving another player's reservation.
+Under escrow the cap is the reservation itself even when the dealer has free
+money: a payout beyond what the bet reserved is always an exposure bug, and the
+shortfall record is how the owner sees it. (A legacy reservation keeps the old
+bound: the whole payout, up to what the other reservations leave.)
 
 ## Shortfalls
 
@@ -246,11 +343,13 @@ therefore recoverable after a restart rather than existing only in a game's
 temporary state.
 
 Portfolio undo and failed-debit rollback use one `reduceReservation`
-mutation. It removes only the returned/fictional stake, replaces the exposure
-with the amount still legitimately wagered, and preserves the original
-commitment identity. The old release-then-reopen sequence is forbidden:
+mutation. It takes only the returned stake out of escrow, replaces the
+reservation with the net win still legitimately wagered, and preserves the
+original commitment identity. It never touches `live-balance`, so it is never
+refused for funding. The old release-then-reopen sequence is forbidden:
 failure between those two writes could leave real remaining bets with no
-reservation.
+reservation. The games release the budget *before* handing an undone stake
+back: if that write fails, the bet stays where it was.
 
 ## Idempotency
 
@@ -258,8 +357,8 @@ A reservation's `id` is derived from the commitment's identity
 (`Reservation.forCommitment`), not generated per attempt. Everything that
 makes the system safe against duplicate money follows from that:
 
-- `creditAndReserve` with an existing id returns the existing reservation and
-  credits the stake **once**.
+- `escrowAndReserve` with an existing id returns the existing reservation and
+  escrows the stake **once**.
 - Every explicit increase/reduction operation id is stored with the active
   reservation. Replaying an older operation after a newer one, including
   after a restart, moves neither stake nor exposure.
@@ -297,7 +396,10 @@ killed mid-round); nothing can ever settle it, and it would lock its worst
 case out of the dealer for good. NCCasino closes each one before any game
 opens and logs it: one with a recorded settlement intent is completed at
 that amount, any other is released with nothing paid, so its stake stays
-with the dealer. A clean stop or `/reload` settles every round first, so
+with the dealer (an escrowed stake moves into `live-balance`; a legacy one is
+already there). This is the same outcome as before the escrow model; giving
+such a stake back to the player is the separate crash-recovery item (BR1/BR2),
+not part of this change. A clean stop or `/reload` settles every round first, so
 this only happens after a crash.
 
 ## RESET and active reservations
@@ -363,28 +465,37 @@ Blackjack differs from Roulette/Baccarat (one portfolio reservation) and
 Mines/Dragon Descent/the chain games (one reservation for the whole session):
 a seat can hold several simultaneously-open hands after a split, each with
 its own independent card sequence and its own independent settlement. So
-Blackjack reserves **one commitment per `BlackjackHand.getHandId()`**, plus a
-separate one for insurance (a side bet independent of the hand outcome).
+Blackjack reserves **one commitment per `BlackjackHand.getHandId()`**, one per
+Double Down, plus a separate one for insurance (a side bet independent of the
+hand outcome). Split, double and insurance ids carry an attempt counter: an
+attempt whose debit fails is refunded and its id tombstoned, so a retry needs
+a new id (BJ4), and a hand that splits again after a resplit gets a new one
+too (BJ1).
 
 - **Opening wager**: reserved while chips are still being added, keyed by the
   player (no hand exists yet) — moved onto the hand's own id the instant
   `ensureActiveHand` creates it (`BlackjackInventory.claimPendingOpeningCommitment`).
 - **Split**: opens a brand-new reservation for the sibling hand
-  (`BlackjackLiability.splitHand`) — never grows the hand it split from,
-  which keeps its own reservation exactly as it was.
-- **Double**: grows the acting hand's existing reservation
-  (`BlackjackLiability.doubledHand`) — a doubled hand can never be a
-  natural (three cards), so its ceiling is lower than a fresh hand's would be.
+  (`BlackjackLiability.splitHand`), keyed by the parent hand id plus an
+  attempt counter — never grows the hand it split from, which keeps its own
+  reservation exactly as it was.
+- **Double**: opens the double's own reservation for the extra stake
+  (`BlackjackLiability.doubleIncrease`, net 1x — a doubled hand can never be a
+  natural). The hand's reservation is untouched. At settlement the hand's
+  gross payout is split by stake (`BlackjackInventory.doublePayoutShare`):
+  each reservation settles its own share. A double whose debit fails is
+  released with its stake returned from escrow.
 - **Insurance**: its own reservation, independent of the hand — a hand and its
   insurance can both pay in the same round.
 - **Settlement**: exactly one call per hand, in `settleHandOutcome`, using
   `hand.getWager() * outcome.getMultiplier()` — this single expression is
   correct for all five outcomes (2.5x blackjack, 2x win, 1x push, 0x
   loss/bust) because `BlackjackOutcome`'s multipliers already encode exactly
-  that. Insurance settles separately in `payInsuranceWinners`/
+  that. A doubled hand's figure is shared with its double's reservation as
+  described above. Insurance settles separately in `payInsuranceWinners`/
   `forfeitInsuranceStakes`.
 - **Abandonment** (kick, voluntary leave, disconnect-refund, shoe-exhaustion
-  abort): every open hand and insurance reservation for the affected seat(s)
+  abort): every open hand, double and insurance reservation for the affected seat(s)
   releases through one shared helper, `releaseAllBudgetCommitments` — paying
   each its own real stake back on a refund, or nothing on a forfeit. A
   disconnect that can still ride to a real result (`RIDE_TO_RESULT`) touches

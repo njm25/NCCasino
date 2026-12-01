@@ -129,7 +129,7 @@ class DealerBudgetServiceTest {
     // ---- limited lifecycle -----------------------------------------------
 
     @Test
-    void anAcceptedCommitmentCreditsTheStakeAndPromisesTheWorstCase() {
+    void anAcceptedCommitmentEscrowsTheStakeAndReservesTheNetWin() {
         makeLimited("10000", 1);
         store.deposit(DEALER, money("1000"));
 
@@ -137,8 +137,9 @@ class DealerBudgetServiceTest {
 
         assertTrue(commitment.isAccepted());
         assertTrue(commitment.requiresSettlement());
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1100")));
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("600")));
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")), "the stake is not the dealer's yet");
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("100")));
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("500")), "gross 600 less the 100 stake");
     }
 
     @Test
@@ -204,8 +205,8 @@ class DealerBudgetServiceTest {
         store.deposit(DEALER, money("1000"));
         Reservation reservation = new Reservation(
             Reservation.forCommitment(DEALER, PLAYER, "spin-recovery"),
-            DEALER, PLAYER, "Slots", EMERALDS, money("600"), 1L);
-        assertNotNull(store.creditAndReserve(reservation, money("100")));
+            DEALER, PLAYER, "Slots", EMERALDS, money("500"), 1L);
+        assertNotNull(store.escrowAndReserve(reservation, money("100")));
         Commitment commitment = Commitment.accepted(reservation);
 
         Path data = tempDir.resolve("data");
@@ -214,7 +215,7 @@ class DealerBudgetServiceTest {
         Files.writeString(data, "blocks the data directory");
         Settlement failed = service.settle(DEALER, commitment, money("600"));
         assertEquals(Settlement.Status.FAILED, failed.status());
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("600")));
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("500")));
 
         Files.delete(data);
         Files.move(backup, data);
@@ -262,7 +263,7 @@ class DealerBudgetServiceTest {
     }
 
     @Test
-    void aReplayedReserveDoesNotCreditTheStakeTwice() {
+    void aReplayedReserveDoesNotEscrowTheStakeTwice() {
         makeLimited("10000", 1);
         store.deposit(DEALER, money("1000"));
 
@@ -272,8 +273,9 @@ class DealerBudgetServiceTest {
         assertTrue(first.isAccepted());
         assertTrue(replay.isAccepted());
         assertEquals(first.reservation().id(), replay.reservation().id());
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1100")));
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("600")));
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("100")));
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("500")));
     }
 
     // ---- exposure increases ----------------------------------------------
@@ -289,9 +291,10 @@ class DealerBudgetServiceTest {
             DEALER, open, Exposure.of(money("200"), money("5000")), money("100"));
 
         assertFalse(doubled.isAccepted());
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("800")),
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("100")),
             "the refused double must not have posted its extra wager");
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("600")));
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("700")));
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("500")));
     }
 
     @Test
@@ -305,9 +308,10 @@ class DealerBudgetServiceTest {
         Commitment doubled = service.increase(
             DEALER, open, Exposure.of(money("200"), money("1200")), money("100"));
 
-        assertTrue(doubled.isAccepted());
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("1200")));
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1200")));
+        assertTrue(doubled.isAccepted(), "net 1000 fits: the open net 500 is replaced, not added to");
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("1000")));
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("200")));
     }
 
     @Test
@@ -323,49 +327,49 @@ class DealerBudgetServiceTest {
             DEALER, open, Exposure.of(money("1"), money("2")), money("1"), "bet-1");
 
         assertFalse(lowered.isAccepted());
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("600")),
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("500")),
             "the live reservation must keep its backing");
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1100")),
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("100")),
             "the refused bet must not have posted its stake");
     }
 
     @Test
-    void aDifferentOperationWithTheSameResultingExposureStillCreditsItsStakeOnce() {
-        // A portfolio's worst-case payout can legitimately stay the same
-        // across two distinct additional bets (the new bet's own worst case
-        // does not exceed the existing maximum) -- newAmount-only replay
-        // detection must not treat the second bet as a replay of the first
-        // and silently refuse to ever credit its stake.
+    void aDifferentOperationWithTheSameResultingExposureStillEscrowsItsStakeOnce() {
+        // A portfolio's reserved net win can legitimately stay the same
+        // across two distinct additional bets (a bet that can win nothing
+        // beyond its stake) -- newAmount-only replay detection must not treat
+        // the second bet as a replay of the first and silently refuse to ever
+        // escrow its stake.
         makeLimited("10000", 1);
         store.deposit(DEALER, money("1000"));
-        // The open reservation itself credits its stake (100), landing the
-        // dealer at 1100 with 600 reserved.
+        // The open reservation escrows its stake (100) and reserves net 500.
         Commitment open = reserve("portfolio-1", Exposure.of(money("100"), money("600")));
         assertTrue(open.isAccepted());
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1100")));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("100")));
 
         Commitment afterFirstBet = service.increase(
-            DEALER, open, Exposure.of(money("150"), money("600")), money("50"), "bet-1");
+            DEALER, open, Exposure.of(money("150"), money("650")), money("50"), "bet-1");
         assertTrue(afterFirstBet.isAccepted());
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1150")),
-            "the first additional bet's stake must be credited");
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("150")),
+            "the first additional bet's stake must be escrowed");
 
         Commitment afterSecondBet = service.increase(
-            DEALER, afterFirstBet, Exposure.of(money("200"), money("600")), money("50"), "bet-2");
+            DEALER, afterFirstBet, Exposure.of(money("200"), money("700")), money("50"), "bet-2");
 
         assertTrue(afterSecondBet.isAccepted());
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1200")),
-            "a second, distinct bet must credit its own stake even though the portfolio's"
-                + " worst case is unchanged from the first increase");
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("600")));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("200")),
+            "a second, distinct bet must escrow its own stake even though the reserved"
+                + " net win is unchanged from the first increase");
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("500")));
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")));
     }
 
     @Test
-    void replayingTheSameOperationIdDoesNotCreditTheStakeTwice() {
+    void replayingTheSameOperationIdDoesNotEscrowTheStakeTwice() {
         makeLimited("10000", 1);
         store.deposit(DEALER, money("1000"));
         Commitment open = reserve("portfolio-1", Exposure.of(money("100"), money("600")));
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1100")));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("100")));
 
         Commitment first = service.increase(
             DEALER, open, Exposure.of(money("150"), money("700")), money("50"), "bet-1");
@@ -374,9 +378,10 @@ class DealerBudgetServiceTest {
 
         assertTrue(first.isAccepted());
         assertTrue(replay.isAccepted());
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1150")),
-            "a duplicated event for the same bet-placement attempt must credit its stake once");
-        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("700")));
+        assertEquals(0, store.escrowedTotal(DEALER).compareTo(money("150")),
+            "a duplicated event for the same bet-placement attempt must escrow its stake once");
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1000")));
+        assertEquals(0, store.reservedTotal(DEALER).compareTo(money("550")));
     }
 
     // ---- configuration ---------------------------------------------------
@@ -435,7 +440,9 @@ class DealerBudgetServiceTest {
         String description = service.describe(DEALER);
 
         assertTrue(description.contains("LIMITED"), description);
-        assertTrue(description.contains("reserved=600"), description);
+        assertTrue(description.contains("reserved=500"), description);
+        assertTrue(description.contains("escrowed=100"), description);
+        assertTrue(description.contains("balance=1000"), description);
         assertTrue(description.contains("baseline=10000"), description);
         assertTrue(description.contains("guaranteed-rounds=2"), description);
         assertTrue(description.contains("open-commitments=1"), description);

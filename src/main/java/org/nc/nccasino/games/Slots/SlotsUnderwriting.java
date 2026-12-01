@@ -25,8 +25,9 @@ import org.nc.nccasino.budget.Commitment;
 public interface SlotsUnderwriting {
 
     /**
-     * Asks the dealer to take on this spin: credits the stake and reserves the
-     * worst case, atomically.
+     * Asks the dealer to take on this spin: holds the stake in escrow and
+     * reserves the spin's largest net win (top payout less the stake),
+     * atomically.
      *
      * @param maxPossiblePayout every active line hitting the top symbol at
      *     full width -- the actual ceiling of this spin, not an estimate

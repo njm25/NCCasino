@@ -495,6 +495,19 @@ public class BaccaratServer extends Server {
     }
     
     /**
+     * What {@link #undoLastBet} would take back right now, without taking it:
+     * lets the client release the dealer budget first and refuse the undo if
+     * that cannot be saved.
+     */
+    double previewUndoLastBet(UUID playerId, BaccaratClient.BetOption betType, double amount) {
+        if (gameState != GameState.WAITING || amount <= 0
+            || !playerBets.containsKey(playerId) || !playerBets.get(playerId).containsKey(betType)) {
+            return 0.0;
+        }
+        return Math.min(amount, playerBets.get(playerId).get(betType));
+    }
+
+    /**
      * Takes back up to {@code amount} of this player's bet on {@code betType}.
      *
      * @return what was actually removed: the only amount the client may refund,

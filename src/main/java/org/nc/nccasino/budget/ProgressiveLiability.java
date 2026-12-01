@@ -18,6 +18,14 @@ import java.math.BigDecimal;
  * compounding calculation is exactly where a rounding rule or an edge factor
  * drifts apart between games and nobody notices until a dealer is short.
  *
+ * <h2>What the dealer reserves</h2>
+ *
+ * <p>Each method returns the gross pot; the budget reserves its net part,
+ * {@code pot - stake} ({@link Exposure#maxHouseLoss()}), from the dealer's own
+ * money while the stake itself sits in escrow. Cashing out pays the pot
+ * (stake back from escrow, the rest from the dealer); a loss moves the stake
+ * from escrow to the dealer.
+ *
  * <h2>Denial happens before the outcome exists</h2>
  *
  * <p>Every method here answers a question about a decision the player has not
