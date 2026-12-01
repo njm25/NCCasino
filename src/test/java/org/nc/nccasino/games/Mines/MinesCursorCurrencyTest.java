@@ -53,6 +53,34 @@ class MinesCursorCurrencyTest {
         assertFalse(MinesTable.isCursorCurrency(items, Material.EMERALD, stack(Material.DIAMOND), "mines"));
     }
 
+    private static ItemStack stackWithMeta(Material material, org.bukkit.inventory.meta.ItemMeta meta) {
+        ItemStack stack = stack(material);
+        when(stack.hasItemMeta()).thenReturn(true);
+        when(stack.getItemMeta()).thenReturn(meta);
+        return stack;
+    }
+
+    @Test
+    void aRenamedCurrencyStackOnTheCursorIsNotAWager() {
+        Nccasino plugin = pluginWithCurrency(Material.EMERALD);
+        CurrencyProvider items = new StandardItemCurrencyProvider(plugin);
+        org.bukkit.inventory.meta.ItemMeta ruby = mock(org.bukkit.inventory.meta.ItemMeta.class);
+        when(ruby.hasDisplayName()).thenReturn(true);
+
+        assertFalse(MinesTable.isCursorCurrency(items, Material.EMERALD, stackWithMeta(Material.EMERALD, ruby), "mines"));
+        assertFalse(MinesTable.isCursorCurrency(null, Material.EMERALD, stackWithMeta(Material.EMERALD, ruby), "mines"));
+    }
+
+    @Test
+    void aCurrencyStackWithOnlyUnrelatedDataOnTheCursorIsStillAWager() {
+        Nccasino plugin = pluginWithCurrency(Material.EMERALD);
+        CurrencyProvider items = new StandardItemCurrencyProvider(plugin);
+        org.bukkit.inventory.meta.ItemMeta tagged = mock(org.bukkit.inventory.meta.ItemMeta.class);
+        when(tagged.hasAttributeModifiers()).thenReturn(true);
+
+        assertTrue(MinesTable.isCursorCurrency(items, Material.EMERALD, stackWithMeta(Material.EMERALD, tagged), "mines"));
+    }
+
     @Test
     void anEmptyCursorIsNeverAWager() {
         assertFalse(MinesTable.isCursorCurrency(null, Material.EMERALD, null, "mines"));

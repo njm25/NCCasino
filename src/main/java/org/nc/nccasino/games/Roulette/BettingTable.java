@@ -691,7 +691,7 @@ public class BettingTable extends DealerInventory {
                 if (currencyMat != null) {
                     count = Arrays.stream(player.getInventory().getContents())
                                   .filter(Objects::nonNull)
-                                  .filter(it -> it.getType() == currencyMat)
+                                  .filter(it -> org.nc.nccasino.currency.CurrencyItemRules.isPlainCurrency(it, currencyMat))
                                   .mapToInt(ItemStack::getAmount).sum();
                 }
             }
@@ -810,7 +810,9 @@ public class BettingTable extends DealerInventory {
             boolean usedHeldItem = false;
         
             if (heldItem != null) {
-                boolean isCurrencyItem = isCurrencyItem(heldItem);
+                // A named/enchanted/worn stack of the currency is refused (see CurrencyItemRules).
+                boolean isCurrencyItem = isCurrencyItem(heldItem)
+                    && !refuseSpecialCurrency(player, heldItem);
 
                 if (isCurrencyItem) {
                     wagerAmount = heldItem.getAmount();
@@ -1410,6 +1412,15 @@ private boolean isValidSlotPage2(int slot) {
             return null;
         }
         return plugin.getCurrencyManager().getProvider(internalName);
+    }
+
+    /** @return whether {@code stack} is special and so refused as a wager; tells the player the first time */
+    private boolean refuseSpecialCurrency(Player player, ItemStack stack) {
+        if (!org.nc.nccasino.currency.CurrencyItemRules.isSpecial(stack)) {
+            return false;
+        }
+        org.nc.nccasino.currency.CurrencyItemRules.notifyRefused(plugin, player);
+        return true;
     }
 
     // Helper to determine if a stack represents this dealer's currency

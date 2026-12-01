@@ -709,7 +709,7 @@ public class BaccaratClient extends Client implements TerminableSession {
 
         if (!betMapping.containsKey(slot)) return; // Not a bet slot
         ItemStack cursorItem = event.getCursor();
-        boolean isDraggingCurrency = isCurrencyItem(cursorItem);
+        boolean isDraggingCurrency = isWagerableCurrencyItem(cursorItem);
     
         // Get bet amount
         double betAmount;

@@ -33,13 +33,9 @@ public class StandardItemCurrencyProvider implements CurrencyProvider {
 			return 0;
 		}
 
-		int total = 0;
-		for (ItemStack stack : player.getInventory().getContents()) {
-			if (stack != null && stack.getType() == mat) {
-				total += stack.getAmount();
-			}
-		}
-		return total;
+		// Only plain stacks count: a named, enchanted or worn one would come
+		// back plain (see CurrencyItemRules).
+		return CurrencyItemRules.countPlain(player.getInventory().getContents(), mat);
 	}
 
 	@Override
@@ -47,7 +43,22 @@ public class StandardItemCurrencyProvider implements CurrencyProvider {
 		if (amount <= 0) {
 			return true;
 		}
-		return getBalance(player, internalName) >= amount;
+		int balance = getBalance(player, internalName);
+		if (balance < amount) {
+			noteRefusedStacks(player, internalName);
+		}
+		return balance >= amount;
+	}
+
+	/** Tells the player, the first time, if special stacks of the currency were left out. */
+	private void noteRefusedStacks(Player player, String internalName) {
+		if (player == null || internalName == null) {
+			return;
+		}
+		Material mat = plugin.getCurrency(internalName);
+		if (mat != null && CurrencyItemRules.countRefused(player.getInventory().getContents(), mat) > 0) {
+			CurrencyItemRules.notifyRefused(plugin, player);
+		}
 	}
 
 	@Override
@@ -70,7 +81,7 @@ public class StandardItemCurrencyProvider implements CurrencyProvider {
 
 		for (int slot = 0; slot < inv.getSize() && remaining > 0; slot++) {
 			ItemStack stack = inv.getItem(slot);
-			if (stack == null || stack.getType() != mat) {
+			if (!CurrencyItemRules.isPlainCurrency(stack, mat)) {
 				continue;
 			}
 
@@ -90,6 +101,7 @@ public class StandardItemCurrencyProvider implements CurrencyProvider {
 			remaining -= take;
 		}
 
+		noteRefusedStacks(player, internalName);
 		if (remaining > 0 && !takenSlots.isEmpty()) {
 			// Refused part-way: the caller gets nothing it can keep, so hand
 			// everything back and report only what could not be restored.

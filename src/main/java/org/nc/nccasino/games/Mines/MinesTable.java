@@ -579,7 +579,7 @@ public class MinesTable extends DealerInventory implements TerminableSession {
                 if (currencyMat != null) {
                     count = Arrays.stream(player.getInventory().getContents())
                                   .filter(Objects::nonNull)
-                                  .filter(it -> it.getType() == currencyMat)
+                                  .filter(it -> org.nc.nccasino.currency.CurrencyItemRules.isPlainCurrency(it, currencyMat))
                                   .mapToInt(ItemStack::getAmount).sum();
                 }
             }
@@ -1940,11 +1940,25 @@ public class MinesTable extends DealerInventory implements TerminableSession {
     }
 
     // A Vault dealer has no currency item, so a stack of its display material must not count as a wager.
+    // A named/enchanted/worn stack of the currency is refused too (see CurrencyItemRules): it stays on
+    // the cursor, the click falls back to the selected wager, and the player is told the first time.
     private boolean isCursorCurrency(ItemStack heldItem) {
-        return isCursorCurrency(getCurrencyProvider(), plugin.getCurrency(internalName), heldItem, internalName);
+        CurrencyProvider provider = getCurrencyProvider();
+        Material currencyMat = plugin.getCurrency(internalName);
+        if (isCurrencyMaterial(provider, currencyMat, heldItem, internalName)
+            && org.nc.nccasino.currency.CurrencyItemRules.isSpecial(heldItem)) {
+            org.nc.nccasino.currency.CurrencyItemRules.notifyRefused(plugin, player);
+            return false;
+        }
+        return isCursorCurrency(provider, currencyMat, heldItem, internalName);
     }
 
     static boolean isCursorCurrency(CurrencyProvider provider, Material fallbackMaterial, ItemStack heldItem, String internalName) {
+        return isCurrencyMaterial(provider, fallbackMaterial, heldItem, internalName)
+            && !org.nc.nccasino.currency.CurrencyItemRules.isSpecial(heldItem);
+    }
+
+    private static boolean isCurrencyMaterial(CurrencyProvider provider, Material fallbackMaterial, ItemStack heldItem, String internalName) {
         if (heldItem == null || heldItem.getType() == Material.AIR) {
             return false;
         }

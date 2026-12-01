@@ -270,7 +270,7 @@ public abstract class Client extends DealerInventory {
 
         boolean isCurrencyItem = false;
 		if (heldItem != null) {
-			isCurrencyItem = isCurrencyItem(heldItem);
+			isCurrencyItem = isWagerableCurrencyItem(heldItem);
 		}
 
         if (isCurrencyItem && heldItem != null) {
@@ -804,11 +804,8 @@ public abstract class Client extends DealerInventory {
             return provider.getBalance(player, internalName);
         }
 
-        return Arrays.stream(player.getInventory().getContents())
-            .filter(Objects::nonNull)
-            .filter(it -> it.getType() == getCurrencyMaterial())
-            .mapToInt(ItemStack::getAmount)
-            .sum();
+        return org.nc.nccasino.currency.CurrencyItemRules.countPlain(
+            player.getInventory().getContents(), getCurrencyMaterial());
     }
 
     protected void removeCurrencyFromInventory(Player player, int amount) {
@@ -913,6 +910,24 @@ public abstract class Client extends DealerInventory {
             return provider.isCurrencyItem(stack, internalName);
         }
         return stack != null && stack.getType() == getCurrencyMaterial();
+    }
+
+    /**
+     * Whether a stack held on the cursor may be wagered as it is: this dealer's
+     * currency item, and not one with a custom name, lore, enchantments, a
+     * custom model or damage (see {@link org.nc.nccasino.currency.CurrencyItemRules}).
+     * A refused stack stays on the cursor and the click falls back to the
+     * selected wager, as for any other item; the player is told the first time.
+     */
+    protected boolean isWagerableCurrencyItem(ItemStack stack) {
+        if (!isCurrencyItem(stack)) {
+            return false;
+        }
+        if (org.nc.nccasino.currency.CurrencyItemRules.isSpecial(stack)) {
+            org.nc.nccasino.currency.CurrencyItemRules.notifyRefused(plugin, player);
+            return false;
+        }
+        return true;
     }
 
     /**

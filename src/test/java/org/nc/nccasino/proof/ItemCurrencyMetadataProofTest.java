@@ -103,15 +103,23 @@ class ItemCurrencyMetadataProofTest {
         init.invoke(table);
         p.top.set(table.getInventory());
 
+        when(env.preferences.getMessageSetting()).thenReturn(org.nc.nccasino.helpers.Preferences.MessageSetting.STANDARD);
+
+        // Since the B5 fix a special stack is refused as currency, so the old
+        // precondition "the renamed stack was taken as the bet" no longer holds:
+        // the 'Ruby' stays on the cursor. The BUG assertion keeps its meaning --
+        // the player must not end up with plain emeralds in place of the 'Ruby'.
         table.handleClick(53, p.player, p.click(53)); // Place Bet with the cursor stack
-        assertEquals(null, cursor.get(), "precondition: the renamed stack was taken as the bet");
         table.handleClick(45, p.player, p.click(45)); // Undo All
 
-        ItemStack back = firstOf(Material.EMERALD);
-        assertNotNull(back, "precondition: Undo All returned emeralds");
-        assertEquals(5, inv.countAll(Material.EMERALD), "precondition: all 5 came back");
-        assertTrue(back.hasItemMeta(),
+        ItemStack held = cursor.get();
+        assertEquals(0, inv.countAll(Material.EMERALD), "no plain EMERALD was handed out for the 'Ruby'");
+        assertNotNull(held, "the 'Ruby' stack is still on the cursor");
+        assertEquals(5, held.getAmount(), "all 5 'Ruby' are still there");
+        assertTrue(held.hasItemMeta(),
             "BUG B5: 5 'Ruby' (renamed EMERALD) bet at Mines, Undo All returned 5 plain EMERALD (meta lost)");
+        assertTrue(p.messages.stream().anyMatch(m -> m.contains("betting.special-items-refused")),
+            "the player is told why the 'Ruby' was not taken; messages=" + p.messages);
     }
 
     private SlotsMachine slots(String dealer) {

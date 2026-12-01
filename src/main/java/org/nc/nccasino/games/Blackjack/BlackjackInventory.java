@@ -736,6 +736,15 @@ private void registerListener() {
         return plugin.getCurrencyManager().getProvider(internalName);
     }
 
+    /** @return whether {@code stack} is special and so refused as a wager; tells the player the first time */
+    private boolean refuseSpecialCurrency(Player player, ItemStack stack) {
+        if (!org.nc.nccasino.currency.CurrencyItemRules.isSpecial(stack)) {
+            return false;
+        }
+        org.nc.nccasino.currency.CurrencyItemRules.notifyRefused(plugin, player);
+        return true;
+    }
+
     // Helper to determine if a stack represents this dealer's currency
     private boolean isCurrencyItem(ItemStack stack) {
         if (stack == null) return false;
@@ -4945,7 +4954,7 @@ private double getPlayerTotalBalance(Player player) {
     }
 
     for (ItemStack item : player.getInventory().getContents()) {
-        if (item != null && item.getType() == currencyMaterial) {
+        if (org.nc.nccasino.currency.CurrencyItemRules.isPlainCurrency(item, currencyMaterial)) {
             totalAmount += item.getAmount();
         }
     }
@@ -6794,7 +6803,10 @@ private void removePlayerData(UUID playerId) {
         // -- either directly dragging real currency onto it, or committing
         // whatever amount was previously selected via a chip/All In click.
         ItemStack heldItem = event.getCursor();
-        if (isCurrencyItem(heldItem) && heldItem != null && heldItem.getAmount() > 0) {
+        // A named/enchanted/worn stack of the currency is refused (see CurrencyItemRules)
+        // and the click falls through to the selected wager, as for any other item.
+        if (isCurrencyItem(heldItem) && heldItem != null && heldItem.getAmount() > 0
+            && !refuseSpecialCurrency(player, heldItem)) {
             // A cursor-dragged stack IS the debit: clearing it is irreversible,
             // so the universal overflow-bank gate must run before it, exactly
             // as it does for a provider withdrawal.
