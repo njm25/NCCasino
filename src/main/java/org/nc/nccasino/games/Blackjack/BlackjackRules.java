@@ -147,27 +147,29 @@ public final class BlackjackRules {
     }
 
     /**
-     * Dealer hit/stand decision at exactly 17, matching the previous
-     * {@code Math.random() * 100 < standOn17Chance} check: the dealer stands
-     * when the draw falls below the configured stand-on-17 chance, and hits
-     * otherwise. Below 17 the dealer always hits; above 17 it never does --
-     * this method exists to make the one genuinely probabilistic branch
-     * (exactly 17) independently testable via an injected draw instead of
-     * Math.random().
+     * Dealer hit/stand decision. Below 17 the dealer always hits and above 17
+     * it always stands. A hard 17 (no Ace counted as 11) always stands. A soft
+     * 17 (an Ace counted as 11) stands unless the dealer's "hits soft 17"
+     * setting is on.
      *
-     * @param handValue           current dealer hand total
-     * @param standOn17Chance     configured percent chance (0-100) to stand on 17
-     * @param randomDrawPercent   a value in [0, 100) standing in for {@code Math.random() * 100}
+     * @param value       the dealer hand's evaluation (see {@link #evaluate})
+     * @param hitsSoft17  the dealer's {@code hits-soft-17} setting
      * @return true if the dealer should take another card
      */
-    public static boolean dealerShouldHit(int handValue, int standOn17Chance, double randomDrawPercent) {
-        if (handValue < 17) {
+    public static boolean dealerShouldHit(BlackjackHandValue value, boolean hitsSoft17) {
+        int total = value.getBestTotal();
+        if (total < 17) {
             return true;
         }
-        if (handValue > 17) {
+        if (total > 17) {
             return false;
         }
-        return !(randomDrawPercent < standOn17Chance);
+        return hitsSoft17 && value.isSoft();
+    }
+
+    /** {@link #dealerShouldHit(BlackjackHandValue, boolean)} for a hand of cards. */
+    public static boolean dealerShouldHit(List<Card> hand, boolean hitsSoft17) {
+        return dealerShouldHit(evaluate(hand), hitsSoft17);
     }
 
     /**

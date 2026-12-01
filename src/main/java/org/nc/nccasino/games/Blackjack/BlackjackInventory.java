@@ -368,6 +368,12 @@ public class BlackjackInventory extends DealerInventory implements TerminableSes
      */
     private boolean doubleAfterSplit;
     /**
+     * {@code dealers.<name>.hits-soft-17}, default false (stand on all 17s),
+     * then live-patchable by {@link #setHitsSoft17Live}. Read once as the
+     * dealer's turn starts, so one turn always follows one rule.
+     */
+    private boolean hitsSoft17;
+    /**
      * {@code dealers.<name>.splitting.aces.resplit}, default true, then
      * live-patchable by {@link #setAcesResplitAllowedLive} -- see that
      * method's doc for exactly when a live change takes effect.
@@ -478,7 +484,10 @@ public class BlackjackInventory extends DealerInventory implements TerminableSes
         // Initialize the start menu
         this.dealerId = dealerId;
 
-        int standOn17Chance = loadClampedIntConfig("stand-on-17", 100, 0, 100);
+        if (BlackjackSoft17Setting.migrate(plugin.getConfig(), internalName, plugin.getLogger())) {
+            configDirty = true;
+        }
+        this.hitsSoft17 = BlackjackSoft17Setting.read(plugin.getConfig(), internalName);
         int numberOfDecks = loadClampedIntConfig("number-of-decks", 6, 1, 10000);
 
         this.deck = new Deck(numberOfDecks); // Initialize the deck
@@ -637,7 +646,7 @@ private void registerListener() {
     // which used to happen because every settings change, however small,
     // went through plugin.reloadDealer(), which deletes and recreates this
     // entire controller (see BlackjackInventory#delete/cancelGame). These
-    // four settings are exactly the ones BlackjackMenu's own boolean/cycle
+    // settings (plus hits-soft-17, see setHitsSoft17Live) are exactly the ones BlackjackMenu's own boolean/cycle
     // toggles touch (see BlackjackMenu#handleToggleBoolean/
     // handleToggleSplitMatching) -- the menu now calls these directly on the
     // live controller instead of reloading, so config persists to disk and
@@ -657,7 +666,7 @@ private void registerListener() {
     // creation, not retroactively to a deadline already ticking).
     //
     // Every *other* settings edit (numeric timeouts/lengths, max-hands,
-    // stand-on-17, deck count, the pregame timer) still goes through
+    // deck count, the pregame timer) still goes through
     // plugin.reloadDealer() and therefore still deletes and recreates this
     // controller -- but delete() itself is now economically safe (every
     // committed wager/hand/split/double/insurance stake is refunded or
@@ -687,6 +696,11 @@ private void registerListener() {
     /** Live-patches {@code splitting.double-after-split} for this already-running table -- see the class-level "Live-patchable settings" note for exact timing. */
     public void setDoubleAfterSplitLive(boolean allowed) {
         this.doubleAfterSplit = allowed;
+    }
+
+    /** Live-patches {@code hits-soft-17} for this already-running table; a dealer turn already under way keeps the rule it started with. */
+    public void setHitsSoft17Live(boolean hits) {
+        this.hitsSoft17 = hits;
     }
 
     /** Live-patches {@code splitting.aces.resplit} for this already-running table -- see the class-level "Live-patchable settings" note for exact timing. */
@@ -8247,7 +8261,7 @@ private void startDealerTurn() {
         if (isStaleDealerSequenceCallback(myGeneration, myDealerSequenceToken)) {
             return;
         }
-        dealDealerCardsUntilSeventeen(myGeneration, myDealerSequenceToken, calculateHandValue(dealerHand), 20L);
+        dealDealerCardsUntilSeventeen(myGeneration, myDealerSequenceToken, calculateHandValue(dealerHand), 20L, hitsSoft17);
     }, 40L); // Start dealer's turn after revealing with delay
 }
 
@@ -8303,44 +8317,12 @@ private void revealDealerHoleCardNow() {
  * through as a decrementing parameter, so a hand deep enough to fill the
  * row shifts left instead of walking off it.
  */
-private void dealDealerCardsUntilSeventeen(long myGeneration, int myDealerSequenceToken, int dealerCardSum, long delay) {
+private void dealDealerCardsUntilSeventeen(long myGeneration, int myDealerSequenceToken, int dealerCardSum, long delay, boolean hitsSoft17) {
     if (isStaleDealerSequenceCallback(myGeneration, myDealerSequenceToken) || playerSeats.isEmpty()) {
     // If the round has moved on, or all players have left, stop immediately
         return;
     }
     final int[] mutableDealerCardSum = {dealerCardSum}; // Wrap the dealerCardSum in an array to make it mutable
-    Nccasino nccasino = (Nccasino) plugin;
-
-
-
-    int standOn17Chance=100;
-
-    if (!nccasino.getConfig().contains("dealers." + internalName + ".stand-on-17")) {
-        // If the key doesn't exist, set it to 100
-        nccasino.getConfig().set("dealers." + internalName + ".stand-on-17", 100);
-    } else {
-        // Retrieve the current value
-        String value = plugin.getConfig().getString("dealers." + internalName + ".stand-on-17", "100").trim();
-
-        try {
-            standOn17Chance = Integer.parseInt(value);
-        } catch (NumberFormatException e) {
-            standOn17Chance = 100; // Default
-            plugin.getConfig().set("dealers." + internalName + ".stand-on-17", 100);
-            plugin.saveConfig();
-        }
-
-        // Check if the value is greater than 100 or less than 0
-        if (standOn17Chance > 100 ) {
-            // Reset the value to 100
-            nccasino.getConfig().set("dealers." + internalName + ".stand-on-17", 100);
-        }
-        else if(standOn17Chance < 0){
-            nccasino.getConfig().set("dealers." + internalName + ".stand-on-17", 0);
-
-        }
-    }
-
     if (mutableDealerCardSum[0] < 17) {
         // The dealer's own rule requires another card here -- never settle
         // an incomplete (<17) dealer hand just because the shoe ran out;
@@ -8366,11 +8348,11 @@ private void dealDealerCardsUntilSeventeen(long myGeneration, int myDealerSequen
             dealCardToPlayer(nextSlot, newCard, null); // Deal the card to the dealer
             mutableDealerCardSum[0] = calculateHandValue(dealerHand); // Recalculate after adding each card
             updateDealerHead();
-            dealDealerCardsUntilSeventeen(myGeneration, myDealerSequenceToken, mutableDealerCardSum[0], delay);
+            dealDealerCardsUntilSeventeen(myGeneration, myDealerSequenceToken, mutableDealerCardSum[0], delay, hitsSoft17);
         }, delay);
     } else if (mutableDealerCardSum[0] == 17) {
-        // Determine whether the dealer stops at 17 based on the percentage chance
-        if (!BlackjackRules.dealerShouldHit(17, standOn17Chance, Math.random() * 100)) {
+        // Hard 17 always stands; soft 17 hits only when the dealer's hits-soft-17 setting is on
+        if (!BlackjackRules.dealerShouldHit(BlackjackRules.evaluate(dealerHand), hitsSoft17)) {
             // Stop at 17
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
                 if (isStaleDealerSequenceCallback(myGeneration, myDealerSequenceToken)) {
@@ -8400,7 +8382,7 @@ private void dealDealerCardsUntilSeventeen(long myGeneration, int myDealerSequen
                 dealCardToPlayer(nextSlot, newCard, null);
                 mutableDealerCardSum[0] = calculateHandValue(dealerHand);
                 updateDealerHead();
-                dealDealerCardsUntilSeventeen(myGeneration, myDealerSequenceToken, mutableDealerCardSum[0], delay);
+                dealDealerCardsUntilSeventeen(myGeneration, myDealerSequenceToken, mutableDealerCardSum[0], delay, hitsSoft17);
             }, delay);
         }
     } else {

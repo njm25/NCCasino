@@ -182,40 +182,73 @@ class BlackjackRulesTest {
         assertFalse(BlackjackRules.isNaturalBlackjack(List.of(card(Rank.ACE))));
     }
 
-    // --- dealer hit/stand decisions, including stand-on-17 semantics ---
+    // --- dealer hit/stand decisions: hard 17 always stands, soft 17 per the hits-soft-17 setting ---
 
-    @Test
-    void dealerAlwaysHitsBelowSeventeenRegardlessOfDraw() {
-        assertTrue(BlackjackRules.dealerShouldHit(16, 100, 0.0));
-        assertTrue(BlackjackRules.dealerShouldHit(16, 0, 99.9));
-        assertTrue(BlackjackRules.dealerShouldHit(4, 50, 50.0));
-    }
-
-    @Test
-    void dealerNeverHitsAboveSeventeenRegardlessOfDraw() {
-        assertFalse(BlackjackRules.dealerShouldHit(18, 0, 0.0));
-        assertFalse(BlackjackRules.dealerShouldHit(21, 0, 0.0));
-    }
-
-    @Test
-    void atExactlySeventeenDealerStandsWhenDrawIsBelowStandChance() {
-        // Math.random() * 100 < standOn17Chance  ->  stand (do not hit)
-        assertFalse(BlackjackRules.dealerShouldHit(17, 100, 0.0));
-        assertFalse(BlackjackRules.dealerShouldHit(17, 50, 49.9));
-    }
-
-    @Test
-    void atExactlySeventeenDealerHitsWhenDrawIsAtOrAboveStandChance() {
-        assertTrue(BlackjackRules.dealerShouldHit(17, 50, 50.0));
-        assertTrue(BlackjackRules.dealerShouldHit(17, 0, 0.0));
-        assertTrue(BlackjackRules.dealerShouldHit(17, 0, 99.9));
-    }
-
-    @Test
-    void standOn17ChanceOfOneHundredAlwaysStandsOnSeventeen() {
-        for (double draw = 0; draw < 100; draw += 5) {
-            assertFalse(BlackjackRules.dealerShouldHit(17, 100, draw));
+    private static List<Card> hand(Rank... ranks) {
+        List<Card> cards = new java.util.ArrayList<>();
+        for (Rank rank : ranks) {
+            cards.add(card(rank));
         }
+        return cards;
+    }
+
+    @Test
+    void hardSeventeenAlwaysStandsWhicheverTheSetting() {
+        for (boolean hitsSoft17 : new boolean[] {false, true}) {
+            assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.TEN, Rank.SEVEN), hitsSoft17));
+            assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.NINE, Rank.EIGHT), hitsSoft17));
+            assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.FIVE, Rank.FIVE, Rank.SEVEN), hitsSoft17));
+            // an Ace that has to count as 1 makes the 17 hard: A + 6 + K
+            assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.SIX, Rank.KING), hitsSoft17));
+        }
+    }
+
+    @Test
+    void softSeventeenStandsWhenTheSettingIsOff() {
+        assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.SIX), false));
+        assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.TWO, Rank.FOUR), false));
+    }
+
+    @Test
+    void softSeventeenHitsWhenTheSettingIsOn() {
+        assertTrue(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.SIX), true));
+        assertTrue(BlackjackRules.dealerShouldHit(hand(Rank.SIX, Rank.ACE), true));
+        assertTrue(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.TWO, Rank.FOUR), true));
+    }
+
+    @Test
+    void sixteenAndBelowAlwaysHit() {
+        for (boolean hitsSoft17 : new boolean[] {false, true}) {
+            assertTrue(BlackjackRules.dealerShouldHit(hand(Rank.TEN, Rank.SIX), hitsSoft17));
+            assertTrue(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.FIVE), hitsSoft17), "soft 16");
+            assertTrue(BlackjackRules.dealerShouldHit(hand(Rank.TWO, Rank.TWO), hitsSoft17));
+            assertTrue(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.ACE), hitsSoft17), "two Aces are a soft 12");
+            assertTrue(BlackjackRules.dealerShouldHit(hand(), hitsSoft17), "an empty hand counts 0");
+        }
+    }
+
+    @Test
+    void eighteenAndAboveAlwaysStand() {
+        for (boolean hitsSoft17 : new boolean[] {false, true}) {
+            assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.TEN, Rank.EIGHT), hitsSoft17));
+            assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.SEVEN), hitsSoft17), "soft 18");
+            assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.KING), hitsSoft17), "blackjack");
+            assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.TEN, Rank.FIVE, Rank.SIX), hitsSoft17), "hard 21");
+            assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.TEN, Rank.SIX, Rank.NINE), hitsSoft17), "bust");
+        }
+    }
+
+    @Test
+    void multiAceHandsAreSoftOnlyWhileAnAceStillCountsEleven() {
+        // A + A + 5: one Ace as 11, the other as 1 -> soft 17
+        assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.ACE, Rank.FIVE), false));
+        assertTrue(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.ACE, Rank.FIVE), true));
+        // A + A + A + 4: soft 17 again
+        assertTrue(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.ACE, Rank.ACE, Rank.FOUR), true));
+        // A + A + 5 + K: every Ace has to count 1 -> hard 17, stands even when on
+        assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.ACE, Rank.FIVE, Rank.KING), true));
+        // A + A + 6: soft 18 stands either way
+        assertFalse(BlackjackRules.dealerShouldHit(hand(Rank.ACE, Rank.ACE, Rank.SIX), true));
     }
 
     // --- payout outcome classification / multipliers ---

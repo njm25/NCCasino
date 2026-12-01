@@ -28,6 +28,7 @@ import org.nc.nccasino.entities.Dealer;
 import org.nc.nccasino.games.Blackjack.BlackjackInventory;
 import org.nc.nccasino.games.Blackjack.BlackjackMaxHandsInputParser;
 import org.nc.nccasino.games.Blackjack.BlackjackMenuChatRouting;
+import org.nc.nccasino.games.Blackjack.BlackjackSoft17Setting;
 import org.nc.nccasino.games.Blackjack.BlackjackSplitMatching;
 import org.nc.nccasino.games.Blackjack.BlackjackTiming;
 import org.nc.nccasino.helpers.SoundHelper;
@@ -84,7 +85,6 @@ public class BlackjackMenu extends Menu {
 
         // 3) Remove player references from the specialized maps
         AdminMenu.timerEditMode.remove(ownerId);
-        AdminMenu.standOn17Mode.remove(ownerId);
         AdminMenu.decksEditMode.remove(ownerId);
         AdminMenu.blackjackFieldEditMode.remove(ownerId);
         AdminMenu.blackjackFieldEditTarget.remove(ownerId);
@@ -128,9 +128,15 @@ public class BlackjackMenu extends Menu {
         );
     }
 
-    private void renderStandOn17() {
-        int standOn17Chance = configInt("stand-on-17", 100);
-        addItemAndLore(Material.SHIELD, standOn17Chance, text("blackjack-settings.edit-stand-17"), slotMapping.get(SlotOption.STAND_17), text("blackjack-settings.current-percent", "value", standOn17Chance));
+    private void renderHitsSoft17Toggle() {
+        boolean hits = configBoolean(BlackjackSoft17Setting.KEY, BlackjackSoft17Setting.DEFAULT);
+        addItemAndLore(
+            Material.SHIELD, 1,
+            text("blackjack-settings.toggle-hits-soft-17"), slotMapping.get(SlotOption.STAND_17),
+            stateLabel(hits), text("common.click-toggle"),
+            text("blackjack-settings.hits-soft-17-off"), text("blackjack-settings.hits-soft-17-on"),
+            text("blackjack-settings.hits-soft-17-desc")
+        );
     }
 
     private void renderNumberOfDecks() {
@@ -165,7 +171,7 @@ public class BlackjackMenu extends Menu {
         return List.of(
             new MenuEntry(SlotOption.RETURN, () -> true, this::renderReturn),
             new MenuEntry(SlotOption.EDIT_TIMER, () -> true, this::renderEditTimer),
-            new MenuEntry(SlotOption.STAND_17, () -> true, this::renderStandOn17),
+            new MenuEntry(SlotOption.STAND_17, () -> true, this::renderHitsSoft17Toggle),
             new MenuEntry(SlotOption.NUMBER_OF_DECKS, () -> true, this::renderNumberOfDecks),
             new MenuEntry(SlotOption.TOGGLE_INSURANCE_ENABLED, () -> true, this::renderInsuranceToggle),
             new MenuEntry(SlotOption.EDIT_INSURANCE_TIMEOUT, () -> configBoolean("insurance.enabled", true), this::renderInsuranceTimeout),
@@ -493,7 +499,6 @@ public class BlackjackMenu extends Menu {
     public boolean isPlayerOccupied(UUID playerId){
         return
             !AdminMenu.timerEditMode.containsKey(playerId) &&
-            !AdminMenu.standOn17Mode.containsKey(playerId) &&
             !AdminMenu.decksEditMode.containsKey(playerId) &&
             !AdminMenu.blackjackFieldEditMode.containsKey(playerId);
     }
@@ -551,7 +556,7 @@ public class BlackjackMenu extends Menu {
                 playDefaultSound(player);
                 break;
             case STAND_17:
-                handleEditStand(player);
+                handleToggleBoolean(BlackjackSoft17Setting.KEY, BlackjackSoft17Setting.DEFAULT, this::renderHitsSoft17Toggle, "blackjack-settings.hits-soft-17-updated", BlackjackInventory::setHitsSoft17Live);
                 playDefaultSound(player);
                 break;
             case NUMBER_OF_DECKS:
@@ -732,25 +737,6 @@ public class BlackjackMenu extends Menu {
         }
     }
 
-    private void handleEditStand(Player player) {
-        UUID playerId = player.getUniqueId();
-        AdminMenu.localMob.put(playerId, dealer);
-        AdminMenu.standOn17Mode.put(playerId, dealer);
-        player.closeInventory();
-        switch(plugin.getPreferences(player.getUniqueId()).getMessageSetting()){
-            case STANDARD:{
-                player.sendMessage(text("blackjack-settings.prompt-stand-17"));
-                break;}
-            case VERBOSE:{
-                player.sendMessage(text("blackjack-settings.prompt-stand-17-detailed"));
-                break;}
-            case NONE:{
-                player.sendMessage(text("admin.prompt-new-value"));
-                break;
-            }
-        }
-    }
-
     private void handleEditDecks(Player player) {
         UUID playerId = player.getUniqueId();
         AdminMenu.localMob.put(playerId, dealer);
@@ -859,10 +845,6 @@ public class BlackjackMenu extends Menu {
             event.setCancelled(true);
             handleNumericInput(player, message, "timer", 1, 10000, "blackjack-settings.timer-updated");
         }
-        else if (AdminMenu.standOn17Mode.get(ownerId) != null) {
-            event.setCancelled(true);
-            handleNumericInput(player, message, "stand-on-17", 0, 100, "blackjack-settings.stand-17-updated");
-        }
         else if (AdminMenu.decksEditMode.get(ownerId) != null) {
             event.setCancelled(true);
             handleNumericInput(player, message, "number-of-decks", 1, 10000, "blackjack-settings.decks-updated");
@@ -893,10 +875,9 @@ public class BlackjackMenu extends Menu {
         return BlackjackMenuChatRouting.isLiveMenu(BAInventories, ownerId, this);
     }
 
-    /** Whether any of the five edit-mode maps still has an active session for this owner -- a scheduled callback whose session was cancelled/completed by something else in the meantime (disconnect, a duplicate submission) must see this as false and no-op. */
+    /** Whether any of the four edit-mode maps still has an active session for this owner -- a scheduled callback whose session was cancelled/completed by something else in the meantime (disconnect, a duplicate submission) must see this as false and no-op. */
     private boolean hasAnyActiveEditSession() {
         return AdminMenu.timerEditMode.containsKey(ownerId)
-            || AdminMenu.standOn17Mode.containsKey(ownerId)
             || AdminMenu.decksEditMode.containsKey(ownerId)
             || AdminMenu.blackjackFieldEditMode.containsKey(ownerId);
     }
@@ -974,10 +955,10 @@ public class BlackjackMenu extends Menu {
 
     /**
      * Tears the menu session down -- {@link #cleanup()} already clears
-     * every one of the five edit-mode maps (timer/standOn17/decks/
+     * every one of the four edit-mode maps (timer/decks/
      * blackjackFieldEditMode/blackjackFieldEditTarget) unconditionally for
      * this owner, so this is the single common terminal step every chat
-     * edit flow (timer, stand-on-17, deck count, insurance timeout, turn
+     * edit flow (timer, deck count, insurance timeout, turn
      * timer timeout, max hands) must reach exactly once on success,
      * invalid input, <em>and</em> a missing dealer alike -- never leaving
      * the player stuck occupied or holding a stale listener/menu reference

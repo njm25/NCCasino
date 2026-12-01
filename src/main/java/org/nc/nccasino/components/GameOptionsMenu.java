@@ -11,6 +11,7 @@ import org.nc.nccasino.helpers.StoreFile;
 import org.nc.nccasino.Nccasino;
 import org.nc.nccasino.entities.Menu;
 import org.nc.nccasino.entities.Dealer;
+import org.nc.nccasino.games.Blackjack.BlackjackSoft17Setting;
 
 import java.io.File;
 import java.io.IOException;
@@ -250,13 +251,8 @@ public class GameOptionsMenu extends Menu {
                 Dealer.switchGame(dealer, gameType, player, true);
                 player.closeInventory();
 
-                if (!plugin.getConfig().contains("dealers." + internalName + ".stand-on-17") && gameType.equals("Blackjack")) {
-                    plugin.getConfig().set("dealers." + internalName + ".stand-on-17", 100);
-                } else {
-                    int hasStand17Config = plugin.getConfig().getInt("dealers." + internalName + ".stand-on-17");
-                    if (hasStand17Config > 100 || hasStand17Config < 0) {
-                        plugin.getConfig().set("dealers." + internalName + ".stand-on-17", 100);
-                    }
+                if (gameType.equals("Blackjack")) {
+                    BlackjackSoft17Setting.migrate(plugin.getConfig(), internalName, plugin.getLogger());
                 }
                 if (!plugin.getConfig().contains("dealers." + internalName + ".default-mines") && gameType.equals("Mines")) {
                     plugin.getConfig().set("dealers." + internalName + ".default-mines", 3);

@@ -24,6 +24,7 @@ import org.nc.nccasino.Nccasino;
 import org.nc.nccasino.components.AdminMenu;
 import org.nc.nccasino.games.Baccarat.BaccaratServer;
 import org.nc.nccasino.games.Blackjack.BlackjackInventory;
+import org.nc.nccasino.games.Blackjack.BlackjackSoft17Setting;
 import org.nc.nccasino.games.CoinFlip.CoinFlipServer;
 import org.nc.nccasino.games.RockPaperScissors.RockPaperScissorsServer;
 import org.nc.nccasino.games.DragonDescent.DragonServer;
@@ -582,8 +583,10 @@ public class Dealer {
             plugin.getConfig().set("dealers." + internalName + ".currency.material", "EMERALD");
             plugin.getConfig().set("dealers." + internalName + ".currency.name", "Emerald");
 
-            if(plugin.getConfig().contains("dealers." + internalName + ".stand-on-17")){
-                plugin.getConfig().set("dealers." + internalName + ".stand-on-17", 100);
+            if(plugin.getConfig().contains("dealers." + internalName + "." + BlackjackSoft17Setting.KEY)
+                || plugin.getConfig().contains("dealers." + internalName + "." + BlackjackSoft17Setting.LEGACY_KEY)){
+                plugin.getConfig().set("dealers." + internalName + "." + BlackjackSoft17Setting.KEY, BlackjackSoft17Setting.DEFAULT);
+                plugin.getConfig().set("dealers." + internalName + "." + BlackjackSoft17Setting.LEGACY_KEY, null);
             }
             if(plugin.getConfig().contains("dealers." + internalName + ".number-of-decks")){
                 

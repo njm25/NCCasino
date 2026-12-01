@@ -91,7 +91,7 @@ class BlackjackTeardownTriggersProofTest {
             BjBaccaratProofEnv.setIn(BlackjackMenu.class, menu, "dealer", mob);
             BjBaccaratProofEnv.setIn(BlackjackMenu.class, menu, "dealerId", t.dealerId);
             BlackjackMenu.BAInventories.put(adminId, menu);
-            AdminMenu.standOn17Mode.put(adminId, mob); // the admin clicked "stand on 17" and was prompted
+            AdminMenu.decksEditMode.put(adminId, mob); // the admin clicked "number of decks" and was prompted
             try {
                 AsyncPlayerChatEvent chat = mock(AsyncPlayerChatEvent.class);
                 when(chat.getPlayer()).thenReturn(admin);
@@ -112,11 +112,11 @@ class BlackjackTeardownTriggersProofTest {
                     + ", table still registered: " + (org.nc.nccasino.entities.DealerInventory.getInventory(t.dealerId) != null)
                     + (late == null ? "" : ", later exception: " + late));
                 assertEquals(0.0, paid, 0.001,
-                    "BUG review-5 trigger: a rejected stand-on-17 value ('abc') tore the live table down and paid "
+                    "BUG review-5 trigger: a rejected number-of-decks value ('abc') tore the live table down and paid "
                         + paid + " (deposits " + t.deposits() + ", including A's busted 100)");
             } finally {
                 BlackjackMenu.BAInventories.remove(adminId);
-                AdminMenu.standOn17Mode.remove(adminId);
+                AdminMenu.decksEditMode.remove(adminId);
                 AdminMenu.localMob.remove(adminId);
             }
         }

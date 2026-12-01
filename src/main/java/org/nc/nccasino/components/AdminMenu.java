@@ -64,6 +64,7 @@ import org.nc.nccasino.integrations.CitizensDealerSupport;
 import org.nc.nccasino.entities.JockeyManager;
 import org.nc.nccasino.entities.JockeyNode;
 import org.nc.nccasino.entities.Menu;
+import org.nc.nccasino.games.Blackjack.BlackjackSoft17Setting;
 import org.nc.nccasino.games.Slots.SlotsConfig;
 import org.nc.nccasino.helpers.NumericInput;
 import org.nc.nccasino.helpers.Preferences;
@@ -85,7 +86,6 @@ public class AdminMenu extends Menu {
     private static final Map<UUID, LivingEntity> moveMode = new HashMap<>();
     private static final Map<UUID, LivingEntity> nameEditMode = new HashMap<>();
     public static final Map<UUID, LivingEntity> timerEditMode = new HashMap<>();
-    public static final Map<UUID, LivingEntity> standOn17Mode = new HashMap<>();
     public static final Map<UUID, LivingEntity> editMinesMode = new HashMap<>();
     private static final Map<UUID, LivingEntity> amsgEditMode = new HashMap<>();
     private static final Map<UUID, LivingEntity> chipEditMode = new HashMap<>();
@@ -98,7 +98,7 @@ public class AdminMenu extends Menu {
     /** Which chat-prompt field {@link #blackjackFieldEditMode} is currently open for. */
     public enum BlackjackEditField { MAX_HANDS, INSURANCE_TIMEOUT, TURN_TIMER_TIMEOUT }
     // One consolidated pair covers every BlackjackMenu numeric chat prompt
-    // beyond the pre-existing timer/standOn17/decks maps above -- a typed
+    // beyond the pre-existing timer/decks maps above -- a typed
     // "which field" companion map instead of one more single-purpose
     // Map<UUID, LivingEntity> per field.
     public static final Map<UUID, LivingEntity> blackjackFieldEditMode = new HashMap<>();
@@ -309,10 +309,9 @@ public class AdminMenu extends Menu {
         switch (gameType) {
             case "Blackjack":
                 int blackjackTimer = config.getInt("dealers." + internalName + ".timer", 30);
-                int standOn17Chance = config.getInt("dealers." + internalName + ".stand-on-17", 100);
                 int blackjackDecks = config.getInt("dealers." + internalName + ".number-of-decks", 6);
                 lore.add(text("admin.timer-lore", "value", blackjackTimer));
-                lore.add(text("admin.stand-17-lore", "value", standOn17Chance));
+                lore.add(text(BlackjackSoft17Setting.read(config, internalName) ? "admin.hits-soft-17-lore-on" : "admin.hits-soft-17-lore-off"));
                 lore.add(text("admin.decks-lore", "value", blackjackDecks));
                 break;
     
@@ -399,7 +398,6 @@ public class AdminMenu extends Menu {
     public static boolean isPlayerOccupied(UUID playerId) {
         LivingEntity mob = nameEditMode.get(playerId);
         return (mob != null)
-            || (standOn17Mode.get(playerId) != null)
             || (editMinesMode.get(playerId) != null)
             || (editRpsChainMode.get(playerId) != null)
             || (editCoinFlipChainMode.get(playerId) != null)
@@ -430,9 +428,6 @@ public class AdminMenu extends Menu {
         if (chipEditMode.get(playerId) != null) {
             occupations.add("occupations.chip-size");
         }
-        if (standOn17Mode.get(playerId) != null) {
-            occupations.add("occupations.stand-on-17");
-        }
         if (editMinesMode.get(playerId) != null) {
             occupations.add("occupations.default-mines");
         }
@@ -456,9 +451,6 @@ public class AdminMenu extends Menu {
             mobs.add(mob);
         }
         if ((mob = timerEditMode.get(playerId)) != null) {
-            mobs.add(mob);
-        }
-        if ((mob = standOn17Mode.get(playerId)) != null) {
             mobs.add(mob);
         }
         if ((mob = editMinesMode.get(playerId)) != null) {
@@ -1960,7 +1952,6 @@ public class AdminMenu extends Menu {
         moveMode.remove(playerId);
         nameEditMode.remove(playerId);
         timerEditMode.remove(playerId);
-        standOn17Mode.remove(playerId);
         editMinesMode.remove(playerId);
         editRpsChainMode.remove(playerId);
         editCoinFlipChainMode.remove(playerId);

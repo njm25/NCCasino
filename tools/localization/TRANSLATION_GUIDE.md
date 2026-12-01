@@ -395,6 +395,15 @@ actual implementation, and update this section.
   re-split counterpart of `split-success` ("Hand split!"), not an
   instruction or an offer to split. Translate it as a completed action
   ("Hand split again!").
+- **`blackjack-settings.*hits-soft-17*` / `admin.hits-soft-17-lore-*` are the
+  dealer's 17 rule, an admin setting.** "Soft 17" is the standard Blackjack
+  term for a 17 that counts an Ace as 11 (Ace + 6); "hard 17" has no Ace
+  counted as 11. Use the locale's established Blackjack terms for soft/hard
+  hands, not a literal "soft". "Hits" means the dealer draws another card,
+  "stands" means it stops. Off = stands on every 17; On = draws on soft 17,
+  stands on hard 17 (`BlackjackRules.dealerShouldHit`). "17" is a game total:
+  keep the number. In `admin.hits-soft-17-lore-*`, "Dealer:" names the
+  physical dealer, not a Baccarat-style banker.
 - **`coin-flip.seat-unavailable` / `rock-paper-scissors.seat-unavailable`
   label an empty, locked chair.** `CoinFlipClient` and
   `RockPaperScissorsClient` put it on chair 2 while that chair is empty,
