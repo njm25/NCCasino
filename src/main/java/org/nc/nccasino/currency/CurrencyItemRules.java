@@ -70,7 +70,7 @@ public final class CurrencyItemRules {
     }
 
     /**
-     * Item name (1.20.5+), the custom model data component (1.21.4+) and the
+     * Item name (1.20.5+), the custom model data component (Paper 1.21.4+; missing from Spigot 1.21.4) and the
      * item model (1.21.2+) are not on every supported server; an API that
      * lacks one cannot have set it.
      */
