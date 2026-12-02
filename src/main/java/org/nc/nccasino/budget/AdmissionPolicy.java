@@ -37,6 +37,24 @@ public final class AdmissionPolicy {
         BigDecimal available,
         Exposure exposure
     ) {
+        return admit(settings, available, exposure, exposure);
+    }
+
+    /**
+     * {@link #admit(DealerBudgetSettings, BigDecimal, Exposure)} for a
+     * commitment that is one part of a larger single risk -- a Blackjack
+     * double, which is its own reservation but makes the doubled hand one
+     * bet. The risk tier (max loss per round) is judged on {@code
+     * riskTierExposure}, the whole combined risk, so splitting it into parts
+     * cannot get past the tier; the funding check is still on {@code
+     * exposure}, the part this reservation actually holds.
+     */
+    public static AdmissionDecision admit(
+        DealerBudgetSettings settings,
+        BigDecimal available,
+        Exposure exposure,
+        Exposure riskTierExposure
+    ) {
         if (settings == null) {
             return AdmissionDecision.CONFIGURATION_INVALID;
         }
@@ -47,7 +65,8 @@ public final class AdmissionPolicy {
             return AdmissionDecision.ADMITTED;
         }
 
-        if (exposure == null || !exposure.isNumericallySafe() || !Money.isSafe(available)) {
+        if (exposure == null || !exposure.isNumericallySafe() || !Money.isSafe(available)
+            || riskTierExposure == null || !riskTierExposure.isNumericallySafe()) {
             return AdmissionDecision.NUMERIC_LIMIT;
         }
         if (!settings.isUsable()) {
@@ -63,7 +82,8 @@ public final class AdmissionPolicy {
             return AdmissionDecision.ADMITTED;
         }
 
-        if (!Money.atLeast(settings.maxHouseLossPerRound(), houseLoss)) {
+        BigDecimal tierLoss = Money.max(houseLoss, riskTierExposure.maxHouseLoss());
+        if (!Money.atLeast(settings.maxHouseLossPerRound(), tierLoss)) {
             return AdmissionDecision.EXCEEDS_RISK_TIER;
         }
         if (!Money.atLeast(available, houseLoss)) {

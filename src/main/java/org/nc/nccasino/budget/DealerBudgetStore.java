@@ -907,10 +907,12 @@ public class DealerBudgetStore {
      *       {@code S - payout}, becomes the dealer's.
      *   <li>{@code payout > S} (a win): the player gets {@code S} back from
      *       escrow plus the net win {@code payout - S}, debited from the
-     *       dealer -- but never more than {@code R}. Anything beyond it is
-     *       recorded as a shortfall: the player is still paid in full by the
-     *       game layer, and the dealer's books say exactly how much of that
-     *       had no backing.
+     *       dealer: first from {@code R}, then -- for anything beyond it --
+     *       from the dealer's free money ({@code live} minus every other
+     *       reservation). Only what free money cannot cover is recorded as a
+     *       shortfall: the player is still paid in full by the game layer,
+     *       and the dealer's books say exactly how much of that had no
+     *       backing. Other bets' reservations are never touched.
      * </ul>
      *
      * <p>A legacy reservation (version 1/2 file) keeps the old rule: the
@@ -961,56 +963,174 @@ public class DealerBudgetStore {
             }
         }
 
-        Settlement result = mutate(dealer, state -> {
-            Reservation active = state.reservation(reservationId);
-            if (active == null) {
-                return null;
-            }
-            boolean legacy = state.isLegacy(reservationId);
-            BigDecimal escrowed = state.escrowedStake(reservationId);
-            escrowed = escrowed == null ? Money.ZERO : escrowed;
-            state.removeReservation(reservationId);
-            state.tombstone(reservationId);
-            // reservedTotal() now excludes the reservation just removed: it
-            // is exactly "everyone else's" promise, which this settlement
-            // must never consume.
-            BigDecimal otherReserved = state.reservedTotal();
-            BigDecimal availableForThis = Money.clampNonNegative(
-                Money.subtract(state.liveBalance(), otherReserved));
+        Settlement result = mutate(dealer, state -> applySettlement(state, reservationId, normalizedPayout));
+        return result == null ? Settlement.failed() : result;
+    }
 
-            if (legacy) {
-                boolean exposureViolation = normalizedPayout.compareTo(active.amount()) > 0;
-                BigDecimal debit = Money.min(normalizedPayout, availableForThis);
-                boolean insolvent = debit.compareTo(normalizedPayout) < 0;
-                state.setLiveBalance(Money.subtract(state.liveBalance(), debit));
-                if (insolvent) {
-                    state.recordShortfall(reservationId, Money.subtract(normalizedPayout, debit));
+    /**
+     * Settles several commitments of one dealer together -- a Blackjack hand
+     * and its Double Down -- so a crash can never leave one of them with a
+     * recorded result and the other without.
+     *
+     * <p>Two writes in all, however many commitments: the first records every
+     * payout as its reservation's {@code settlement-payout} at once, the
+     * second moves the money for all of them and removes every reservation.
+     * A crash between them leaves each reservation with its known result,
+     * which the next start completes. Each commitment settles exactly as
+     * {@link #settle} would, in the given order.
+     *
+     * @param payouts reservation id to gross payout, in settlement order
+     * @return one result per id, in the same order. A commitment already
+     *     settled reports {@link Settlement.Status#ALREADY_SETTLED}; if any
+     *     payout is invalid, a recorded result disagrees, or a write fails,
+     *     every still-open commitment reports {@link Settlement.Status#FAILED}
+     *     (or {@link Settlement.Status#NUMERIC_LIMIT}) and nothing moved.
+     */
+    public synchronized Map<String, Settlement> settleTogether(String dealer, Map<String, BigDecimal> payouts) {
+        Map<String, Settlement> results = new LinkedHashMap<>();
+        if (payouts == null || payouts.isEmpty()) {
+            return results;
+        }
+        DealerBudgetState current = state(dealer);
+        Map<String, BigDecimal> open = new LinkedHashMap<>();
+        boolean invalid = false;
+        boolean mismatch = false;
+        for (Map.Entry<String, BigDecimal> entry : payouts.entrySet()) {
+            String id = entry.getKey();
+            BigDecimal payout = entry.getValue();
+            if (!Money.isSafe(payout) || Money.isNegative(payout)) {
+                invalid = true;
+                continue;
+            }
+            if (!current.hasReservation(id)) {
+                continue;
+            }
+            BigDecimal normalized = Money.of(payout);
+            BigDecimal existingIntent = current.settlementIntent(id);
+            if (existingIntent != null && existingIntent.compareTo(normalized) != 0) {
+                warn("Commitment '" + id + "' on dealer '" + dealer
+                    + "' was retried with payout " + Money.store(normalized)
+                    + " but its durable settlement intent is " + Money.store(existingIntent)
+                    + "; refusing the mismatched retry.");
+                mismatch = true;
+            }
+            open.put(id, normalized);
+        }
+        if (invalid || mismatch) {
+            for (Map.Entry<String, BigDecimal> entry : payouts.entrySet()) {
+                String id = entry.getKey();
+                BigDecimal payout = entry.getValue();
+                if (!Money.isSafe(payout) || Money.isNegative(payout)) {
+                    results.put(id, Settlement.numericLimit());
+                } else if (!open.containsKey(id)) {
+                    results.put(id, Settlement.alreadySettled());
+                } else {
+                    results.put(id, Settlement.failed());
                 }
-                return Settlement.settled(normalizedPayout, exposureViolation, insolvent);
             }
+            return results;
+        }
 
-            if (normalizedPayout.compareTo(escrowed) <= 0) {
-                // Loss, push or partial return: what the player does not get
-                // back from escrow becomes the dealer's.
-                BigDecimal kept = Money.subtract(escrowed, normalizedPayout);
-                state.setLiveBalance(Money.min(Money.add(state.liveBalance(), kept), Money.MAX));
-                return Settlement.settled(normalizedPayout, false, false);
+        boolean needsIntent = false;
+        for (String id : open.keySet()) {
+            if (current.settlementIntent(id) == null) {
+                needsIntent = true;
+                break;
             }
+        }
+        boolean intentsRecorded = !needsIntent || Boolean.TRUE.equals(mutate(dealer, state -> {
+            for (Map.Entry<String, BigDecimal> entry : open.entrySet()) {
+                if (!state.hasReservation(entry.getKey())) {
+                    return null;
+                }
+                state.recordSettlementIntent(entry.getKey(), entry.getValue());
+            }
+            return Boolean.TRUE;
+        }));
 
-            BigDecimal netWin = Money.subtract(normalizedPayout, escrowed);
-            boolean exposureViolation = netWin.compareTo(active.amount()) > 0;
-            BigDecimal debit = Money.min(netWin, Money.min(active.amount(), availableForThis));
-            boolean insolvent = debit.compareTo(netWin) < 0;
+        Map<String, Settlement> settled = !intentsRecorded || open.isEmpty() ? null : mutate(dealer, state -> {
+            Map<String, Settlement> each = new LinkedHashMap<>();
+            for (Map.Entry<String, BigDecimal> entry : open.entrySet()) {
+                Settlement one = applySettlement(state, entry.getKey(), entry.getValue());
+                if (one == null) {
+                    return null;
+                }
+                each.put(entry.getKey(), one);
+            }
+            return each;
+        });
+        for (String id : payouts.keySet()) {
+            if (!open.containsKey(id)) {
+                results.put(id, Settlement.alreadySettled());
+            } else if (settled == null) {
+                results.put(id, Settlement.failed());
+            } else {
+                results.put(id, settled.get(id));
+            }
+        }
+        return results;
+    }
+
+    /**
+     * Moves the money for one settlement and removes its reservation, in
+     * memory only (the caller persists). {@code null} if it is not open.
+     *
+     * <p>A win's net part {@code payout - S} is debited first from this
+     * bet's own reservation and then, for anything beyond it, from the
+     * dealer's free money ({@code live} minus every other reservation). Only
+     * what neither can cover is recorded as a shortfall, so the books stay
+     * exact: the balance always falls by exactly what the dealer really paid.
+     */
+    private static Settlement applySettlement(DealerBudgetState state, String reservationId, BigDecimal normalizedPayout) {
+        Reservation active = state.reservation(reservationId);
+        if (active == null) {
+            return null;
+        }
+        boolean legacy = state.isLegacy(reservationId);
+        BigDecimal escrowed = state.escrowedStake(reservationId);
+        escrowed = escrowed == null ? Money.ZERO : escrowed;
+        state.removeReservation(reservationId);
+        state.tombstone(reservationId);
+        // reservedTotal() now excludes the reservation just removed: it
+        // is exactly "everyone else's" promise, which this settlement
+        // must never consume. What is left -- this bet's own reservation
+        // plus the dealer's free money -- may all go to this payout.
+        BigDecimal otherReserved = state.reservedTotal();
+        BigDecimal availableForThis = Money.clampNonNegative(
+            Money.subtract(state.liveBalance(), otherReserved));
+
+        if (legacy) {
+            boolean exposureViolation = normalizedPayout.compareTo(active.amount()) > 0;
+            BigDecimal debit = Money.min(normalizedPayout, availableForThis);
+            boolean insolvent = debit.compareTo(normalizedPayout) < 0;
             state.setLiveBalance(Money.subtract(state.liveBalance(), debit));
             if (insolvent) {
-                // The player is still paid the full payout by the game/
-                // delivery layer; this is the durable record of the part
-                // that had no backing in this bet's reservation.
-                state.recordShortfall(reservationId, Money.subtract(netWin, debit));
+                state.recordShortfall(reservationId, Money.subtract(normalizedPayout, debit));
             }
             return Settlement.settled(normalizedPayout, exposureViolation, insolvent);
-        });
-        return result == null ? Settlement.failed() : result;
+        }
+
+        if (normalizedPayout.compareTo(escrowed) <= 0) {
+            // Loss, push or partial return: what the player does not get
+            // back from escrow becomes the dealer's.
+            BigDecimal kept = Money.subtract(escrowed, normalizedPayout);
+            state.setLiveBalance(Money.min(Money.add(state.liveBalance(), kept), Money.MAX));
+            return Settlement.settled(normalizedPayout, false, false);
+        }
+
+        BigDecimal netWin = Money.subtract(normalizedPayout, escrowed);
+        boolean exposureViolation = netWin.compareTo(active.amount()) > 0;
+        // Up to R from this bet's reservation, the rest from free money.
+        BigDecimal debit = Money.min(netWin, availableForThis);
+        boolean insolvent = debit.compareTo(netWin) < 0;
+        state.setLiveBalance(Money.subtract(state.liveBalance(), debit));
+        if (insolvent) {
+            // The player is still paid the full payout by the game/
+            // delivery layer; this is the durable record of the part
+            // the dealer's own money could not back at all.
+            state.recordShortfall(reservationId, Money.subtract(netWin, debit));
+        }
+        return Settlement.settled(normalizedPayout, exposureViolation, insolvent);
     }
 
     /** Durable awarded results still waiting for their ledger debit. */

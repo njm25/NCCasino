@@ -66,6 +66,32 @@ public final class ProgressiveLiability {
     }
 
     /**
+     * The gross a game pays for {@code stake x multiplier}, rounded UP to the
+     * ledger's 6 decimals, so a reservation built on it always covers the
+     * payout.
+     *
+     * <p>The games multiply in one of two ways: as doubles ({@code totalBet *
+     * multiplier}, Mines and every item-mode cash-out) or as decimals
+     * ({@code bd(totalBet).multiply(bd(multiplier))}, Dragon Descent's Vault
+     * cash-out). Both are computed here from the same doubles the game uses,
+     * and the larger is rounded up. Flooring the multiplier to 6 decimals
+     * first (as before) under-reserved by up to {@code stake x 0.000001}.
+     *
+     * @return the ceiling, or zero for a non-positive or non-finite input
+     */
+    public static BigDecimal payoutCeiling(double stake, double multiplier) {
+        if (!Double.isFinite(stake) || !Double.isFinite(multiplier) || stake <= 0.0 || multiplier <= 0.0) {
+            return Money.ZERO;
+        }
+        double asDouble = stake * multiplier;
+        BigDecimal asDecimals = BigDecimal.valueOf(stake).multiply(BigDecimal.valueOf(multiplier));
+        BigDecimal larger = Double.isFinite(asDouble)
+            ? asDecimals.max(BigDecimal.valueOf(asDouble))
+            : asDecimals;
+        return larger.setScale(Money.SCALE, java.math.RoundingMode.CEILING);
+    }
+
+    /**
      * The exposure Dragon Descent would carry if the next floor is cleared.
      *
      * <p>Checked before the floor's safe spots are chosen, so a dealer that
@@ -75,9 +101,7 @@ public final class ProgressiveLiability {
     public static Exposure dragonExposureAfterNextFloor(
         double wager, int safeSpots, int columns, int floorsCleared) {
 
-        BigDecimal stake = Money.of(wager);
-        return Exposure.of(stake,
-            Money.multiply(stake, Money.of(dragonMultiplier(safeSpots, columns, floorsCleared + 1))));
+        return dragonCurrentExposure(wager, safeSpots, columns, floorsCleared + 1);
     }
 
     /** Dragon Descent's exposure as it stands, before any further decision. */
@@ -85,8 +109,12 @@ public final class ProgressiveLiability {
         double wager, int safeSpots, int columns, int floorsCleared) {
 
         BigDecimal stake = Money.of(wager);
-        return Exposure.of(stake,
-            Money.multiply(stake, Money.of(dragonMultiplier(safeSpots, columns, floorsCleared))));
+        if (floorsCleared <= 0) {
+            // Nothing cleared: the stake back (settled as Money.of(totalBet)).
+            return Exposure.of(stake, stake);
+        }
+        // Rounded up, so the reservation covers what the cash-out pays.
+        return Exposure.of(stake, payoutCeiling(wager, dragonMultiplier(safeSpots, columns, floorsCleared)));
     }
 
     /**

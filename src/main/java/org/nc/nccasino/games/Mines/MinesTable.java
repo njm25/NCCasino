@@ -1003,7 +1003,13 @@ public class MinesTable extends DealerInventory implements TerminableSession {
         if (budget == null) {
             return true;
         }
-        double totalBet = betStack.stream().mapToDouble(Double::doubleValue).sum();
+        // Summed exactly as the cash-out sums it (a plain loop, not the
+        // compensated stream sum), so the reservation is priced on the very
+        // double the payout multiplies.
+        double totalBet = 0;
+        for (double t : betStack) {
+            totalBet += t;
+        }
         Exposure updatedExposure = MinesLiability.exposureAfterNextSafePick(
             totalBet, totalTiles, minesCount, picksSoFar);
         updatedExposure = Exposure.of(

@@ -1024,6 +1024,12 @@ private void registerListener() {
         }
         org.nc.nccasino.budget.Exposure exposure = itemSafeExposure(
             org.nc.nccasino.games.Blackjack.BlackjackLiability.doubleIncrease(additionalStake));
+        // The doubled hand is one bet for the max-loss-per-round rule: the
+        // tier is judged on the whole doubled hand (2x its doubled wager,
+        // net), as before the double had its own reservation, so splitting
+        // the risk into hand + double cannot get past it.
+        org.nc.nccasino.budget.Exposure riskTierExposure = itemSafeExposure(
+            org.nc.nccasino.games.Blackjack.BlackjackLiability.doubledHand(hand.getWager() + additionalStake));
         Material material = plugin.getCurrency(internalName);
         org.nc.nccasino.payout.BankedCurrency currency = new org.nc.nccasino.payout.BankedCurrency(
             currencyMode, material == null ? null : material.name(), currencyName);
@@ -1033,7 +1039,7 @@ private void registerListener() {
         org.nc.nccasino.budget.Commitment result = budget.reserve(
             internalName, playerId, "Blackjack",
             budgetSessionId + "-double-" + hand.getHandId() + "-" + (++doubleBudgetAttempts),
-            currency, exposure);
+            currency, exposure, riskTierExposure);
         if (!result.isAccepted()) {
             switch (plugin.getPreferences(playerId).getMessageSetting()) {
                 case STANDARD, VERBOSE -> player.sendMessage(text(player, "blackjack.dealer-cannot-cover"));
@@ -1116,18 +1122,20 @@ private void registerListener() {
             : doublePayoutShare(payout, doubleBudgetStakes.getOrDefault(handId, 0.0), hand.getWager());
         java.math.BigDecimal handShare = org.nc.nccasino.budget.Money.subtract(
             org.nc.nccasino.budget.Money.of(payout), doubleShare);
-        if (commitment != null) {
-            org.nc.nccasino.budget.Settlement result = budget.settle(internalName, commitment, handShare);
-            if (result.status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
-                handBudgetCommitments.remove(handId);
-            }
+        // One store transaction for the hand and its double: a crash can
+        // never leave one with a recorded result and the other without.
+        List<org.nc.nccasino.budget.Settlement> results = budget.settleTogether(
+            internalName,
+            java.util.Arrays.asList(commitment, doubled),
+            List.of(handShare, doubleShare));
+        if (commitment != null
+            && results.get(0).status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
+            handBudgetCommitments.remove(handId);
         }
-        if (doubled != null) {
-            org.nc.nccasino.budget.Settlement result = budget.settle(internalName, doubled, doubleShare);
-            if (result.status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
-                doubleBudgetCommitments.remove(handId);
-                doubleBudgetStakes.remove(handId);
-            }
+        if (doubled != null
+            && results.get(1).status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
+            doubleBudgetCommitments.remove(handId);
+            doubleBudgetStakes.remove(handId);
         }
     }
 

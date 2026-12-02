@@ -143,6 +143,15 @@ public class DealerBudgetService {
      * came round while nobody was looking is judged on its real balance.
      */
     public AdmissionDecision admit(String dealerInternalName, Exposure exposure) {
+        return admit(dealerInternalName, exposure, exposure);
+    }
+
+    /**
+     * {@link #admit(String, Exposure)}, with the risk tier judged on {@code
+     * riskTierExposure} -- see {@link AdmissionPolicy#admit(DealerBudgetSettings,
+     * BigDecimal, Exposure, Exposure)}.
+     */
+    public AdmissionDecision admit(String dealerInternalName, Exposure exposure, Exposure riskTierExposure) {
         DealerBudgetSettings settings = settingsFor(dealerInternalName);
         if (!retrySettlementIntents(dealerInternalName)) {
             return AdmissionDecision.PERSISTENCE_FAILED;
@@ -152,7 +161,7 @@ public class DealerBudgetService {
         }
         seedInitialFunding(dealerInternalName, settings);
         refreshFunding(dealerInternalName, settings);
-        return AdmissionPolicy.admit(settings, store.available(dealerInternalName), exposure);
+        return AdmissionPolicy.admit(settings, store.available(dealerInternalName), exposure, riskTierExposure);
     }
 
     /**
@@ -236,11 +245,29 @@ public class DealerBudgetService {
         BankedCurrency currency,
         Exposure exposure
     ) {
+        return reserve(dealerInternalName, playerId, gameType, commitmentKey, currency, exposure, exposure);
+    }
+
+    /**
+     * {@link #reserve(String, UUID, String, String, BankedCurrency, Exposure)}
+     * for a commitment that is one part of a larger single risk (a Blackjack
+     * double beside its hand): the reservation holds {@code exposure}, but
+     * the risk tier is judged on {@code riskTierExposure}, the whole risk.
+     */
+    public Commitment reserve(
+        String dealerInternalName,
+        UUID playerId,
+        String gameType,
+        String commitmentKey,
+        BankedCurrency currency,
+        Exposure exposure,
+        Exposure riskTierExposure
+    ) {
         DealerBudgetSettings settings = settingsFor(dealerInternalName);
         if (!settings.mode().isLimited()) {
             return Commitment.forUnlimitedDealer();
         }
-        AdmissionDecision decision = admit(dealerInternalName, exposure);
+        AdmissionDecision decision = admit(dealerInternalName, exposure, riskTierExposure);
         if (!decision.isAdmitted()) {
             return Commitment.refused(decision);
         }
@@ -411,6 +438,26 @@ public class DealerBudgetService {
             : Commitment.accepted(adjusted.reservation());
     }
 
+    /**
+     * The stake an open commitment holds right now: its escrow, or for a
+     * legacy (pre-escrow) reservation the stake credited under the old rule.
+     * Zero for an unlimited, closed or untracked commitment.
+     *
+     * <p>A caller handing every stake back (Baccarat Undo All) releases
+     * exactly this figure: escrow is the sum of each bet's own stake cut to 6
+     * decimals, which can be a few millionths below the table's total, and
+     * asking to release more than is escrowed is refused.
+     */
+    public BigDecimal heldStake(String dealerInternalName, Commitment open) {
+        if (open == null || !open.requiresSettlement() || open.reservation() == null) {
+            return Money.ZERO;
+        }
+        String id = open.reservation().id();
+        DealerBudgetState state = store.state(dealerInternalName);
+        BigDecimal held = state.isLegacy(id) ? state.creditedStake(id) : state.escrowedStake(id);
+        return held == null ? Money.ZERO : held;
+    }
+
     // ---- settlement ------------------------------------------------------
 
     /**
@@ -444,6 +491,78 @@ public class DealerBudgetService {
         }
         logSettlementAnomaly(dealerInternalName, reservation, payout, result);
         return result;
+    }
+
+    /**
+     * {@link #settle} for several commitments that belong to one result -- a
+     * Blackjack hand and its Double Down -- in one store transaction (see
+     * {@link DealerBudgetStore#settleTogether}), so a crash can never record
+     * the result of one and not the other.
+     *
+     * @param commitments the commitments, in settlement order; a {@code null}
+     *     or unlimited one reports {@link Settlement.Status#ALREADY_SETTLED}
+     * @param payouts each commitment's gross payout, same order and size
+     * @return one result per commitment, same order
+     */
+    public List<Settlement> settleTogether(
+        String dealerInternalName, List<Commitment> commitments, List<BigDecimal> payouts) {
+
+        List<Settlement> results = new ArrayList<>();
+        if (commitments == null || payouts == null || commitments.size() != payouts.size()) {
+            if (commitments != null) {
+                for (int i = 0; i < commitments.size(); i++) {
+                    results.add(Settlement.failed());
+                }
+            }
+            return results;
+        }
+        java.util.Map<String, BigDecimal> byId = new java.util.LinkedHashMap<>();
+        java.util.Map<String, Reservation> reservations = new java.util.LinkedHashMap<>();
+        List<PendingSettlement> pendings = new ArrayList<>();
+        for (int i = 0; i < commitments.size(); i++) {
+            Commitment commitment = commitments.get(i);
+            if (commitment == null || !commitment.requiresSettlement()) {
+                continue;
+            }
+            Reservation reservation = commitment.reservation();
+            PendingSettlement pending = new PendingSettlement(
+                dealerInternalName, reservation, Money.of(payouts.get(i)));
+            PendingSettlement prior = transientSettlementIntents.get(reservation.id());
+            if (prior != null && prior.payout().compareTo(pending.payout()) != 0) {
+                // Checked for every commitment before any is held, so a
+                // refused pair leaves nothing new behind for the retry.
+                plugin.getLogger().severe("[NCCasino] Settlement retry for commitment "
+                    + reservation.id() + " changed from " + Money.store(prior.payout())
+                    + " to " + Money.store(pending.payout()) + "; refusing the mismatched result.");
+                for (int j = 0; j < commitments.size(); j++) {
+                    results.add(Settlement.failed());
+                }
+                return results;
+            }
+            pendings.add(pending);
+            byId.put(reservation.id(), payouts.get(i));
+            reservations.put(reservation.id(), reservation);
+        }
+        for (PendingSettlement pending : pendings) {
+            transientSettlementIntents.putIfAbsent(pending.reservation().id(), pending);
+        }
+        java.util.Map<String, Settlement> settled = byId.isEmpty()
+            ? java.util.Map.of()
+            : store.settleTogether(dealerInternalName, byId);
+        for (Commitment commitment : commitments) {
+            if (commitment == null || !commitment.requiresSettlement()) {
+                results.add(Settlement.alreadySettled());
+                continue;
+            }
+            String id = commitment.reservation().id();
+            Settlement result = settled.getOrDefault(id, Settlement.failed());
+            if (result.status() != Settlement.Status.FAILED) {
+                transientSettlementIntents.remove(id);
+            }
+            logSettlementAnomaly(dealerInternalName, reservations.get(id), byId.get(id), result);
+            results.add(result);
+        }
+        return results;
     }
 
     /** A player loss: the dealer keeps the stake and the reservation is released. */
@@ -490,7 +609,8 @@ public class DealerBudgetService {
         if (result.insolvent()) {
             plugin.getLogger().severe("[NCCasino] Dealer '" + dealer
                 + "' could not back the full payout of " + Money.store(payout)
-                + " for commitment " + reservation.id() + " from that bet's reservation."
+                + " for commitment " + reservation.id() + " from that bet's reservation"
+                + " and its free money."
                 + " The player was paid in full and the unbacked part was recorded as a"
                 + " shortfall for reconciliation. This almost certainly means the game's"
                 + " exposure calculation under-reserved this bet.");
@@ -508,18 +628,32 @@ public class DealerBudgetService {
      * settlement write did not. Called before new exposure is admitted.
      */
     private boolean retrySettlementIntents(String dealerInternalName) {
+        // Every result still waiting for this dealer is retried in one store
+        // transaction, so results settled together (a hand and its double)
+        // are retried together too.
+        java.util.Map<String, BigDecimal> waiting = new java.util.LinkedHashMap<>();
+        java.util.Map<String, PendingSettlement> waitingPending = new java.util.LinkedHashMap<>();
         for (PendingSettlement pending : List.copyOf(transientSettlementIntents.values())) {
-            if (!dealerInternalName.equals(pending.dealer())) {
-                continue;
+            if (dealerInternalName.equals(pending.dealer())) {
+                waiting.put(pending.reservation().id(), pending.payout());
+                waitingPending.put(pending.reservation().id(), pending);
             }
-            Settlement result = store.settle(
-                pending.dealer(), pending.reservation().id(), pending.payout());
-            logSettlementAnomaly(
-                pending.dealer(), pending.reservation(), pending.payout(), result);
-            if (result.status() == Settlement.Status.FAILED) {
+        }
+        if (!waiting.isEmpty()) {
+            boolean allClosed = true;
+            for (var entry : store.settleTogether(dealerInternalName, waiting).entrySet()) {
+                PendingSettlement pending = waitingPending.get(entry.getKey());
+                Settlement result = entry.getValue();
+                logSettlementAnomaly(pending.dealer(), pending.reservation(), pending.payout(), result);
+                if (result.status() == Settlement.Status.FAILED) {
+                    allClosed = false;
+                } else {
+                    transientSettlementIntents.remove(entry.getKey());
+                }
+            }
+            if (!allClosed) {
                 return false;
             }
-            transientSettlementIntents.remove(pending.reservation().id());
         }
         for (var entry : store.settlementIntents(dealerInternalName).entrySet()) {
             Reservation reservation = store.state(dealerInternalName).reservation(entry.getKey());

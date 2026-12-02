@@ -2,6 +2,7 @@ package org.nc.nccasino.games.Mines;
 
 import org.nc.nccasino.budget.Exposure;
 import org.nc.nccasino.budget.Money;
+import org.nc.nccasino.budget.ProgressiveLiability;
 
 import java.math.BigDecimal;
 
@@ -67,12 +68,23 @@ public final class MinesLiability {
     }
 
     /** The cash-out a player would collect right now, after {@code picks} safe tiles. */
+    /**
+     * The cash-out a player would collect right now, after {@code picks}
+     * safe tiles, rounded UP to the ledger's 6 decimals: the cash-out pays
+     * {@code totalBet * multiplier} as a double, so a reservation built on a
+     * multiplier floored to 6 decimals fell short by up to {@code stake x
+     * 0.000001} (M2). See {@link ProgressiveLiability#payoutCeiling}.
+     */
     public static BigDecimal cashOutValue(double wager, int totalTiles, int minesCount, int picks) {
         BigDecimal stake = Money.of(wager);
         if (!Money.isPositive(stake)) {
             return Money.ZERO;
         }
-        return Money.multiply(stake, Money.of(payoutMultiplier(totalTiles, minesCount, picks)));
+        if (picks <= 0) {
+            // The untouched stake, settled as Money.of(totalBet).
+            return stake;
+        }
+        return ProgressiveLiability.payoutCeiling(wager, payoutMultiplier(totalTiles, minesCount, picks));
     }
 
     /**

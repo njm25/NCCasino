@@ -79,6 +79,53 @@ class BaccaratUndoAllProofTest {
     }
 
     /**
+     * 10c review item 4: on Vault, escrow is the sum of each bet's own stake
+     * cut to 6 decimals, while Undo All used to hand back {@code Money.of} of
+     * the table's total, which can be a millionth larger; the store refuses to
+     * release more than is escrowed, so Undo All was refused for good.
+     *
+     * <p>A Baccarat chip wager is whole units ({@code toWagerUnits} accepts a
+     * value within 0.000001 of a whole number) and All In is sized to whole
+     * units, so the way a table total runs past 6 decimals on Vault is a chip
+     * value carrying that drift: two stacked 1.0000006 bets hold 2.0000012
+     * on the table (Money.of: 2.000001) but escrow 1.000000 + 1.000000.
+     */
+    @Test
+    void undoAllOfStackedVaultBetsPastSixDecimalsIsNeverRefusedForRounding() {
+        try (BjBaccaratProofEnv env = new BjBaccaratProofEnv(1.0000006, 5, 10, 25, 100)) {
+            env.limitedBudget(BaccaratTable.NAME, 100);
+            BaccaratTable t = new BaccaratTable(env);
+            Player a = env.player("A", 10);
+            t.open(a);
+            t.sit(a);
+
+            t.bet(a, BetOption.PLAYER, 1.0000006);
+            t.bet(a, BetOption.PLAYER, 1.0000006);
+            double held = t.serverTotalOf(a);
+            assertEquals(2.0000012, held, 1e-12, "precondition: both bets are on the table");
+            BigDecimal escrowed = env.escrowed(BaccaratTable.NAME);
+            assertEquals(0, escrowed.compareTo(new BigDecimal("2.000000")),
+                "precondition: escrow is each bet's own 1.000000, got " + escrowed);
+            assertTrue(org.nc.nccasino.budget.Money.of(held).compareTo(escrowed) > 0,
+                "precondition: Money.of(the table total) runs past the escrow");
+            BigDecimal depositedBefore = env.wallet.totalDeposited();
+
+            t.click(a, BaccaratTable.UNDO_ALL);
+
+            assertEquals(0, t.serverTotalOf(a), 1e-12,
+                "BUG: Undo All was refused for a sub-millionth rounding gap; the table still holds " + t.serverTotalOf(a));
+            BigDecimal refunded = env.wallet.totalDeposited().subtract(depositedBefore);
+            assertEquals(held, refunded.doubleValue(), 1e-12,
+                "the player gets back the table's whole figure, exactly as Undo All always paid it: " + refunded);
+            assertEquals(0, env.ledger(BaccaratTable.NAME).compareTo(new BigDecimal("100")),
+                "the dealer's own money never moved: " + env.ledger(BaccaratTable.NAME));
+            assertEquals(0, env.reserved(BaccaratTable.NAME).signum(), "nothing reserved");
+            assertEquals(0, env.escrowed(BaccaratTable.NAME).signum(), "nothing left in escrow");
+            assertTrue(env.budget.store().state(BaccaratTable.NAME).reservations().isEmpty(), "the commitment closed");
+        }
+    }
+
+    /**
      * BA2: after the zero broadcast, B's next bet rebuilds the LIMITED
      * reservation from the zeroed local totals and shrinks it below what the
      * server still holds for B. Then a third player is admitted against the

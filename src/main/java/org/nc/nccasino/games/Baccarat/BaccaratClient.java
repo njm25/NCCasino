@@ -915,7 +915,16 @@ public class BaccaratClient extends Client implements TerminableSession {
             return true;
         }
         Exposure remainingExposure = Exposure.none();
-        if (!remaining.isEmpty()) {
+        java.math.BigDecimal stakeToRemove = Money.of(removedStake);
+        if (remaining.isEmpty()) {
+            // Every bet is going back: release exactly what is in escrow,
+            // the sum of each bet's own stake cut to 6 decimals. Money.of of
+            // the table's total can be a few millionths larger, and asking
+            // for more than is escrowed would refuse the undo for good. The
+            // player still gets the table's full figure back, exactly as it
+            // was taken; the sub-millionth remainder never entered escrow.
+            stakeToRemove = budget.heldStake(internalName, budgetCommitment);
+        } else {
             Exposure raw = BaccaratLiability.exposureOf(remaining);
             remainingExposure = Exposure.of(
                 raw.stake(),
@@ -926,7 +935,7 @@ public class BaccaratClient extends Client implements TerminableSession {
             internalName,
             budgetCommitment,
             remainingExposure,
-            Money.of(removedStake),
+            stakeToRemove,
             operationId);
         if (adjusted.isAccepted()) {
             budgetCommitment = adjusted.requiresSettlement() ? adjusted : null;

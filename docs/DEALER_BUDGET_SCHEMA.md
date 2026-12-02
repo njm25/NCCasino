@@ -77,9 +77,11 @@ A bet that is not finished is not part of the dealer's budget.
   - `P <= S` (loss, push, partial return): the player gets `P` out of escrow,
     the rest (`S - P`) moves into `live-balance`.
   - `P > S` (win): the player gets `S` back from escrow plus the net win
-    `P - S` debited from `live-balance`, but never more than `R`. Anything
-    beyond `R` is recorded as a **shortfall** (below); the player is still paid
-    in full.
+    `P - S` debited from `live-balance`: first from `R`, then, for anything
+    beyond `R`, from the dealer's free money (`live-balance` minus every
+    *other* reservation). Only what free money cannot cover is recorded as a
+    **shortfall** (below), so the books stay exact; the player is still paid
+    in full. Another bet's reservation is never touched.
 
 The invariant is unchanged and now simpler to keep: `reserved <= live-balance`,
 and the escrow total is exactly the sum of the stakes of the bets that are
@@ -96,10 +98,10 @@ settle with the gross payout; the store derives the net part.
 | Baccarat | Sum over options of each option's own best net win: Player 1x, Banker 0.95x, Tie 8x, each pair 11x | A Tie returns Player/Banker stakes (net 0). Item mode rounds the gross ceiling up to a whole item. |
 | Blackjack opening hand | 1.5x the hand's stake | A natural pays 3:2. |
 | Blackjack split hand | 1.5x, or 1x when a split 21 is not a blackjack | Own reservation per split, id with an attempt counter. |
-| Blackjack double | 1x the extra stake | Own reservation per double, id with an attempt counter. A doubled hand cannot be a natural. Its payout is split between the hand's and the double's reservations by stake. |
+| Blackjack double | 1x the extra stake | Own reservation per double, id with an attempt counter. A doubled hand cannot be a natural. Its payout is split between the hand's and the double's reservations by stake, and both settle in one store transaction. The max-loss-per-round tier is judged on the whole doubled hand (2x the doubled wager, net), not on the double alone. |
 | Blackjack insurance | 2x the insurance stake | Own reservation, id with an attempt counter. |
-| Mines | Next cash-out value minus the stake | Grows tile by tile with no new stake. |
-| Dragon Descent | Next floor's pot minus the stake | Grows floor by floor. |
+| Mines | Next cash-out value minus the stake | Grows tile by tile with no new stake. The cash-out value is rounded **up** to 6 decimals from the same doubles the game pays with (`ProgressiveLiability.payoutCeiling`), so it always covers the payout. |
+| Dragon Descent | Next floor's pot minus the stake | Grows floor by floor. Rounded up like Mines, covering both the Vault (`bd x bd`) and the double (`totalBet * multiplier`) cash-out. |
 | Coin Flip, Rock Paper Scissors | Next round's pot minus the original stake | Grows round by round. |
 | Slots | Top possible payout of the spin minus the spin's total bet | One reservation per spin attempt. |
 
@@ -281,20 +283,27 @@ operation, including operations that fail partway.
 
 ### Settling one commitment never weakens another's backing
 
-`settle` never debits more than the settled bet's own reservation, and never
-more than what is left of `liveBalance` once every *other* still-active
-reservation is left fully covered. Concretely, if a dealer holds 500 live with
-reservation A at 300 and reservation B at 200 (no stakes), and A is settled for
-a (buggy, oversized) payout of 999, at most 300 is paid out of the dealer's
-economy: B's 200 remains fully backed afterward, live balance ends at 200, and
-the invariant above holds throughout. The player is still paid the full 999 by
-the game/delivery layer regardless — `Settlement.paid()` is never reduced — but
-699 of that payout had no backing. That gap is recorded as a **shortfall** (see
-below) rather than silently absorbed by starving another player's reservation.
-Under escrow the cap is the reservation itself even when the dealer has free
-money: a payout beyond what the bet reserved is always an exposure bug, and the
-shortfall record is how the owner sees it. (A legacy reservation keeps the old
-bound: the whole payout, up to what the other reservations leave.)
+`settle` never debits more than what is left of `liveBalance` once every
+*other* still-active reservation is left fully covered: the settled bet's own
+reservation plus the dealer's free money. Concretely, if a dealer holds 500
+live with reservation A at 300 and reservation B at 200 (no stakes), and A is
+settled for a (buggy, oversized) payout of 999, at most 300 is paid out of the
+dealer's economy: B's 200 remains fully backed afterward, live balance ends at
+200, and the invariant above holds throughout. The player is still paid the
+full 999 by the game/delivery layer regardless — `Settlement.paid()` is never
+reduced — but 699 of that payout had no backing. That gap is recorded as a
+**shortfall** (see below) rather than silently absorbed by starving another
+player's reservation.
+
+A payout beyond the bet's own reservation is first taken from the dealer's
+free money when there is some (10c review fix; the first 10c cut capped the
+debit at `R` and recorded the rest as a shortfall even with free money,
+leaving `live-balance` too high). So a shortfall now always means the dealer
+really did not hold the money, and `live-balance` always falls by exactly what
+the dealer paid. The settlement still reports `exposureViolation` and logs it,
+because a payout beyond the reservation means a game's exposure figure is
+wrong. A legacy reservation keeps its old bound: the whole payout, up to what
+the other reservations leave.
 
 ## Shortfalls
 
@@ -342,6 +351,15 @@ reported as a completed ledger settlement. The exact awarded result is
 therefore recoverable after a restart rather than existing only in a game's
 temporary state.
 
+Commitments that belong to one result (a Blackjack hand and its Double Down)
+settle together through `DealerBudgetStore#settleTogether`: one write records
+every `settlement-payout` intent at once, one write moves the money for all of
+them. A crash between the two leaves every one with its recorded result, and
+the startup sweep completes them all; a crash before the first leaves none
+recorded. A settlement whose final write failed is held in memory and retried
+before the dealer's next admission, all of a dealer's held results in one
+`settleTogether` call, so a pair is retried as a pair.
+
 Portfolio undo and failed-debit rollback use one `reduceReservation`
 mutation. It takes only the returned stake out of escrow, replaces the
 reservation with the net win still legitimately wagered, and preserves the
@@ -350,6 +368,13 @@ refused for funding. The old release-then-reopen sequence is forbidden:
 failure between those two writes could leave real remaining bets with no
 reservation. The games release the budget *before* handing an undone stake
 back: if that write fails, the bet stays where it was.
+
+An undo of *every* bet (Baccarat Undo All) releases exactly what the
+commitment holds in escrow (`DealerBudgetService#heldStake`), not `Money.of`
+of the table's total: escrow is the sum of each bet's own stake cut to 6
+decimals, which can be a few millionths below the table's figure, and asking
+to release more than is escrowed is refused. The player still gets the
+table's whole figure back, exactly as Undo All always paid it.
 
 ## Idempotency
 
@@ -481,10 +506,14 @@ too (BJ1).
   reservation exactly as it was.
 - **Double**: opens the double's own reservation for the extra stake
   (`BlackjackLiability.doubleIncrease`, net 1x — a doubled hand can never be a
-  natural). The hand's reservation is untouched. At settlement the hand's
-  gross payout is split by stake (`BlackjackInventory.doublePayoutShare`):
-  each reservation settles its own share. A double whose debit fails is
-  released with its stake returned from escrow.
+  natural). The hand's reservation is untouched. The max-loss-per-round tier
+  is judged on the whole doubled hand (`BlackjackLiability.doubledHand`, net
+  2x the original wager), exactly as before the double had its own
+  reservation, so a double the old code refused is refused again; the funding
+  check is on the double's own 1x. At settlement the hand's gross payout is
+  split by stake (`BlackjackInventory.doublePayoutShare`) and the hand and its
+  double settle in one store transaction (`settleTogether`, above). A double
+  whose debit fails is released with its stake returned from escrow.
 - **Insurance**: its own reservation, independent of the hand — a hand and its
   insurance can both pay in the same round.
 - **Settlement**: exactly one call per hand, in `settleHandOutcome`, using

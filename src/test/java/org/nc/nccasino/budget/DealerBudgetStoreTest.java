@@ -319,18 +319,17 @@ class DealerBudgetStoreTest {
 
         assertEquals(Settlement.Status.SETTLED, result.status());
         assertTrue(result.exposureViolation(), "an over-large payout signals an exposure-calculation bug");
-        assertTrue(result.insolvent(), "the dealer pays at most this bet's reservation");
+        assertFalse(result.insolvent(), "the excess beyond the reservation came from free money");
         assertEquals(0, result.paid().compareTo(money("999")),
             "the player's full awarded result must never be reduced");
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("700")),
-            "escrow model: the dealer is debited the net win only up to the bet's reservation (300)");
-        assertEquals(0, store.shortfalls(DEALER).get(0).amount().compareTo(money("699")),
-            "the rest of the payout is recorded as a shortfall");
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("1")),
+            "the dealer is debited the whole net win: its reservation, then its free money");
+        assertTrue(store.shortfalls(DEALER).isEmpty(), "nothing was left uncovered");
         assertInvariant(store);
     }
 
     @Test
-    void aPayoutBeyondItsReservationIsCappedThereAndNeverDrivesTheBalanceNegative() {
+    void aPayoutExceedingEvenTheFullBalanceFloorsAtZeroRatherThanGoingNegative() {
         DealerBudgetStore store = store();
         store.deposit(DEALER, money("500"));
         store.escrowAndReserve(reservation("spin-1", "300"), Money.ZERO);
@@ -339,12 +338,13 @@ class DealerBudgetStoreTest {
 
         assertEquals(Settlement.Status.SETTLED, result.status());
         assertTrue(result.exposureViolation());
-        assertTrue(result.insolvent(), "the payout is beyond this bet's reservation");
+        assertTrue(result.insolvent(), "the payout is beyond everything the dealer has");
         assertEquals(0, result.paid().compareTo(money("999")),
             "the player's full awarded result must never be reduced, even when the dealer is insolvent");
-        assertEquals(0, store.liveBalance(DEALER).compareTo(money("200")),
-            "only the reservation (300) is debited, so the balance never approaches zero");
-        assertEquals(0, store.shortfalls(DEALER).get(0).amount().compareTo(money("699")));
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("0")),
+            "the reservation and all free money (500) are debited, and no further");
+        assertEquals(0, store.shortfalls(DEALER).get(0).amount().compareTo(money("499")),
+            "only what the dealer could not cover is a shortfall");
         assertFalse(Money.isNegative(store.liveBalance(DEALER)));
     }
 

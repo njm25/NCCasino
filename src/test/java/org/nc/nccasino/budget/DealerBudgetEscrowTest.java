@@ -469,24 +469,42 @@ class DealerBudgetEscrowTest {
     }
 
     @Test
-    void aWinLargerThanTheReservationIsCappedAndTheExcessRecordedAsAShortfall() {
+    void aWinLargerThanTheReservationTakesTheExcessFromFreeMoneyWithoutAShortfall() {
         DealerBudgetStore store = dealerWithOneBet();
         Settlement settlement = store.settle(DEALER, id("bet"), money("500"));
 
         assertEquals(Settlement.Status.SETTLED, settlement.status());
         assertMoney("500", settlement.paid(), "the player's awarded figure is never reduced");
         assertTrue(settlement.exposureViolation(), "a net win of 400 exceeds the reserved 300");
-        assertTrue(settlement.insolvent(), "100 of it had no backing");
-        assertMoney("700", store.liveBalance(DEALER), "the debit is capped at R = 300");
+        assertFalse(settlement.insolvent(), "the 100 beyond R came from the dealer's free 700");
+        assertMoney("600", store.liveBalance(DEALER), "the dealer pays the whole net win of 400: exact books");
+        assertTrue(store.shortfalls(DEALER).isEmpty(), "free money covered it, so nothing is recorded");
+        assertClosedCleanly(store);
+        assertMoney("600", store().liveBalance(DEALER), "durable");
+    }
+
+    @Test
+    void aWinBeyondTheReservationAndAllFreeMoneyRecordsOnlyTheUncoveredPartAsAShortfall() {
+        DealerBudgetStore store = store();
+        assertTrue(store.deposit(DEALER, money("1000")));
+        open(store, "bet", "300", "100");
+        open(store, "other", "500", "50");
+        // Free for "bet": 1000 - 500 (the other bet's reservation) = 500, of which 300 is its own R.
+        Settlement settlement = store.settle(DEALER, id("bet"), money("800"));
+
+        assertEquals(Settlement.Status.SETTLED, settlement.status());
+        assertMoney("800", settlement.paid());
+        assertTrue(settlement.insolvent(), "a net win of 700 exceeds the 500 not promised to anyone else");
+        assertMoney("500", store.liveBalance(DEALER), "debited 500: R plus all free money, never the other bet's backing");
+        assertMoney("500", store.reservedTotal(DEALER), "the other bet is still fully backed");
         List<DealerBudgetState.Shortfall> shortfalls = store.shortfalls(DEALER);
         assertEquals(1, shortfalls.size());
         assertEquals(id("bet"), shortfalls.get(0).reservationId());
-        assertMoney("100", shortfalls.get(0).amount(), "the shortfall is exactly the excess");
-        assertClosedCleanly(store);
+        assertMoney("200", shortfalls.get(0).amount(), "only the part free money could not cover");
 
         DealerBudgetStore reloaded = store();
         assertEquals(1, reloaded.shortfalls(DEALER).size(), "the shortfall is durable");
-        assertMoney("700", reloaded.liveBalance(DEALER));
+        assertMoney("500", reloaded.liveBalance(DEALER));
     }
 
     @Test
@@ -863,6 +881,7 @@ class DealerBudgetEscrowTest {
         long deposits = 0L;
         long keptFromStakes = 0L;
         long netWinsPaid = 0L;
+        long shortfallTotal = 0L;
         Map<String, ModelBet> open = new LinkedHashMap<>();
         int nextBet = 0;
         int nextOperation = 0;
@@ -918,27 +937,40 @@ class DealerBudgetEscrowTest {
                 }
             } else if (roll < 80) {
                 long payout;
-                int kind = random.nextInt(4);
+                int kind = random.nextInt(6);
+                boolean beyondReservation = false;
                 if (kind == 0) {
                     payout = 0L;
                 } else if (kind == 1) {
                     payout = bet.stake;
-                } else if (kind == 2 || bet.net == 0) {
+                } else if (kind == 2 || (kind == 3 && bet.net == 0)) {
                     payout = random.nextLong(bet.stake + 1);
-                } else {
+                } else if (kind == 3) {
                     payout = bet.stake + 1 + random.nextLong(bet.net);
+                } else {
+                    // A win beyond the bet's own reservation (an under-priced
+                    // exposure): the excess comes from the dealer's free
+                    // money, and only what that cannot cover is a shortfall.
+                    beyondReservation = true;
+                    payout = bet.stake + bet.net + 1 + random.nextLong(kind == 4 ? 1_000 : 600_000);
                 }
+                long freeForThis = live - (reserved - bet.net);
                 Settlement result = store.settle(DEALER, id(bet.key), cents(payout));
                 assertEquals(Settlement.Status.SETTLED, result.status(), context);
                 assertMoney(cents(payout), result.paid(), context + ": paid");
-                assertFalse(result.insolvent(), context + ": payout within stake + net is always backed");
-                assertFalse(result.exposureViolation(), context);
+                assertEquals(beyondReservation, result.exposureViolation(), context + ": exposure violation");
                 if (payout <= bet.stake) {
+                    assertFalse(result.insolvent(), context);
                     keptFromStakes += bet.stake - payout;
                     live += bet.stake - payout;
                 } else {
-                    netWinsPaid += payout - bet.stake;
-                    live -= payout - bet.stake;
+                    long netWin = payout - bet.stake;
+                    long debit = Math.min(netWin, freeForThis);
+                    assertEquals(debit < netWin, result.insolvent(),
+                        context + ": insolvent only when free money cannot cover the net win");
+                    netWinsPaid += debit;
+                    live -= debit;
+                    shortfallTotal += netWin - debit;
                 }
                 open.remove(id(bet.key));
                 if (random.nextBoolean()) {
@@ -967,7 +999,7 @@ class DealerBudgetEscrowTest {
                 store = store();
             }
 
-            assertModel(store, open, live, context);
+            assertModel(store, open, live, shortfallTotal, context);
             assertEquals(funding + deposits + keptFromStakes - netWinsPaid, live,
                 context + ": the model's own books balance");
         }
@@ -975,7 +1007,8 @@ class DealerBudgetEscrowTest {
             "seed " + seed + ": the final balance survives a reload");
     }
 
-    private static void assertModel(DealerBudgetStore store, Map<String, ModelBet> open, long live, String context) {
+    private static void assertModel(
+        DealerBudgetStore store, Map<String, ModelBet> open, long live, long shortfallTotal, String context) {
         long stakes = open.values().stream().mapToLong(m -> m.stake).sum();
         long nets = open.values().stream().mapToLong(m -> m.net).sum();
         BigDecimal liveBalance = store.liveBalance(DEALER);
@@ -995,7 +1028,12 @@ class DealerBudgetEscrowTest {
             assertMoney(cents(entry.getValue().stake), state.escrowedStake(entry.getKey()),
                 context + ": escrow of " + entry.getKey());
         }
-        assertTrue(state.shortfalls().isEmpty(), context + ": no shortfall arises within stake + net");
+        BigDecimal recorded = Money.ZERO;
+        for (DealerBudgetState.Shortfall shortfall : state.shortfalls()) {
+            recorded = Money.add(recorded, shortfall.amount());
+        }
+        assertMoney(cents(shortfallTotal), recorded,
+            context + ": shortfalls record exactly what free money could not cover");
     }
 
     // ---- 8. the service reserves the net win -------------------------------------
