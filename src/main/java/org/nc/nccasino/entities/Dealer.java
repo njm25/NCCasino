@@ -3,6 +3,7 @@ package org.nc.nccasino.entities;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.attribute.AttributeInstance;
+import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Breedable;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
@@ -507,6 +508,34 @@ public class Dealer {
         }
     }
 
+    /**
+     * The reset-to-default values a game table reads when it is built: chip
+     * sizes, the Blackjack soft-17 rule and the deck count. switchGame calls
+     * this before it builds the new table; written afterwards, the table would
+     * keep the old values until the next reload.
+     */
+    public static void resetTableRulesToDefault(FileConfiguration config, String internalName, String gameName) {
+        String path = "dealers." + internalName;
+        config.set(path + ".chip-sizes.size1", 1);
+        config.set(path + ".chip-sizes.size2", 5);
+        config.set(path + ".chip-sizes.size3", 10);
+        config.set(path + ".chip-sizes.size4", 25);
+        config.set(path + ".chip-sizes.size5", 50);
+
+        if (config.contains(path + "." + BlackjackSoft17Setting.KEY)
+            || config.contains(path + "." + BlackjackSoft17Setting.LEGACY_KEY)) {
+            config.set(path + "." + BlackjackSoft17Setting.KEY, BlackjackSoft17Setting.DEFAULT);
+            config.set(path + "." + BlackjackSoft17Setting.LEGACY_KEY, null);
+        }
+        if (config.contains(path + ".number-of-decks")) {
+            if (gameName.equals("Baccarat")) {
+                config.set(path + ".number-of-decks", 8);
+            } else if (gameName.equals("Blackjack")) {
+                config.set(path + ".number-of-decks", 6);
+            }
+        }
+    }
+
     public static void switchGame(LivingEntity mob, String gameName, Player player, Boolean resetToDefault) {
         UUID dealerId = getUniqueId(mob);
         if (dealerId == null) return;
@@ -521,13 +550,9 @@ public class Dealer {
 
         PersistentDataContainer dataContainer = mob.getPersistentDataContainer();
         String internalName = dataContainer.get(INTERNAL_NAME_KEY, PersistentDataType.STRING);
-// do chip sizes specifically before because bj initalizes them and theyll get reset otherwise
+        // The new table reads these when it is built, so reset them first.
         if(resetToDefault){
-            plugin.getConfig().set("dealers." + internalName + ".chip-sizes.size1", 1);
-            plugin.getConfig().set("dealers." + internalName + ".chip-sizes.size2", 5);
-            plugin.getConfig().set("dealers." + internalName + ".chip-sizes.size3", 10);
-            plugin.getConfig().set("dealers." + internalName + ".chip-sizes.size4", 25);
-            plugin.getConfig().set("dealers." + internalName + ".chip-sizes.size5", 50);
+            resetTableRulesToDefault(plugin.getConfig(), internalName, gameName);
         }
 
         switch (gameName) {
@@ -583,21 +608,6 @@ public class Dealer {
             plugin.getConfig().set("dealers." + internalName + ".currency.material", "EMERALD");
             plugin.getConfig().set("dealers." + internalName + ".currency.name", "Emerald");
 
-            if(plugin.getConfig().contains("dealers." + internalName + "." + BlackjackSoft17Setting.KEY)
-                || plugin.getConfig().contains("dealers." + internalName + "." + BlackjackSoft17Setting.LEGACY_KEY)){
-                plugin.getConfig().set("dealers." + internalName + "." + BlackjackSoft17Setting.KEY, BlackjackSoft17Setting.DEFAULT);
-                plugin.getConfig().set("dealers." + internalName + "." + BlackjackSoft17Setting.LEGACY_KEY, null);
-            }
-            if(plugin.getConfig().contains("dealers." + internalName + ".number-of-decks")){
-                
-                if (gameName.equals("Baccarat")){
-                    plugin.getConfig().set("dealers." + internalName + ".number-of-decks", 8);
-                }
-                else if (gameName.equals("Blackjack")) {
-                    plugin.getConfig().set("dealers." + internalName + ".number-of-decks", 6);
-                }
-
-            }
             if(plugin.getConfig().contains("dealers." + internalName + ".default-mines")){
                 plugin.getConfig().set("dealers." + internalName + ".default-mines", 3);
             }
