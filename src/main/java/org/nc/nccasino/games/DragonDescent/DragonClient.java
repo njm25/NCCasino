@@ -898,11 +898,11 @@ public class DragonClient extends Client implements TerminableSession {
 						winningsDouble,
 						PayoutMessages.committedResultContext("Dragon Descent")
 					);
-					boolean persisted = plugin.getPendingPayoutStore().addPendingPayout(pending);
+					boolean persisted = (plugin.getPendingPayoutStore().addPendingPayout(pending) || plugin.getPendingPayoutStore().isHeld(pending));
 					if (!persisted) {
 						plugin.getLogger().severe("[NCCasino] Dragon Descent payout of " + winningsDouble
-							+ " for " + player.getUniqueId() + " failed to deliver AND failed to persist"
-							+ " as a pending payout -- money genuinely lost.");
+							+ " for " + player.getUniqueId() + " failed to deliver AND was refused by the pending payout store"
+							+ " (not recorded) -- requires manual reconciliation.");
 					}
 				}
 			}
@@ -1104,13 +1104,13 @@ public class DragonClient extends Client implements TerminableSession {
             PayoutMessages.endedMidGameContext(reason, "Dragon Descent")
         );
 
-        boolean persisted = plugin.getPendingPayoutStore().addPendingPayout(payout);
+        boolean persisted = (plugin.getPendingPayoutStore().addPendingPayout(payout) || plugin.getPendingPayoutStore().isHeld(payout));
         if (!persisted) {
-            // Durable write failed. Rather than losing the winnings
-            // outright, make a best-effort direct credit attempt as a
-            // last resort — not guaranteed to reach the player, but
-            // strictly better odds than doing nothing.
-            plugin.getLogger().warning("[NCCasino] Dragon Descent pending payout failed to persist for "
+            // Only a refused record (id collision) lands here. A record
+            // that merely failed to save is still held and retried, so
+            // crediting it here as well would pay it twice. Direct
+            // credit is the last resort for a refused record only.
+            plugin.getLogger().warning("[NCCasino] Dragon Descent pending payout was refused (not recorded) for "
                 + terminatedPlayerId + "; attempting direct credit instead.");
             if (player != null) {
                 creditPlayer(player, winnings);

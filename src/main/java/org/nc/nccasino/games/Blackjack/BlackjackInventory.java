@@ -6384,10 +6384,10 @@ private void handleDoubleDown(Player player) {
      * -- the single choke point every Blackjack credit path (payout, push,
      * insurance, refund, undo) falls back to whenever a live delivery either
      * can't be attempted (offline recipient) or was attempted and failed
-     * (Vault reported a failed deposit). If the pending record itself can't
-     * be persisted, logs a high-severity warning identifying the player,
-     * this table, the exact amount, and the reason, since at that point the
-     * money is genuinely at risk of being lost rather than merely delayed.
+     * (Vault reported a failed deposit). If the store refuses the record
+     * (id collision), logs a high-severity warning identifying the player,
+     * this table, the exact amount, and the reason. A record that only failed to
+     * save is still held in memory and retried; that is logged as such.
      */
     /** @return whether the obligation is now durably recorded and will retry automatically */
     private boolean queueBlackjackPendingPayout(UUID playerId, double amount, String context) {
@@ -6406,9 +6406,16 @@ private void handleDoubleDown(Player player) {
             context
         );
         if (!plugin.getPendingPayoutStore().addPendingPayout(payout)) {
-            plugin.getLogger().severe("[NCCasino] FAILED TO PERSIST a Blackjack pending payout -- player="
-                + playerId + ", table=" + internalName + ", amount=" + amount + ", reason=" + context
-                + ". This amount may be permanently lost and requires manual reconciliation.");
+            if (plugin.getPendingPayoutStore().isHeld(payout)) {
+                plugin.getLogger().severe("[NCCasino] A Blackjack pending payout is not on disk yet -- player="
+                    + playerId + ", table=" + internalName + ", amount=" + amount + ", reason=" + context
+                    + ". It is held in memory and paid automatically once saved or at the player's next join"
+                    + " this session -- do not pay it by hand unless it is still owed after a restart.");
+            } else {
+                plugin.getLogger().severe("[NCCasino] REFUSED a Blackjack pending payout (not recorded) -- player="
+                    + playerId + ", table=" + internalName + ", amount=" + amount + ", reason=" + context
+                    + ". It requires manual reconciliation.");
+            }
             return false;
         }
         return true;
@@ -8937,7 +8944,9 @@ private double payOut(
         // Neither delivered nor durably recorded -- never claim it was paid.
         plugin.getLogger().severe("[NCCasino] Blackjack winnings of " + delivery.unsettled()
             + " for " + playerId + " at table " + internalName
-            + " could not be delivered, banked, or retained. Manual reconciliation required.");
+            + " could not be delivered, banked, or saved to disk. If the line above says it is held in"
+            + " memory, it is still paid automatically: do not pay it by hand unless it is still owed"
+            + " after a restart. Otherwise manual reconciliation is required.");
     } else if (disposition == PayoutDisposition.RETAINED && sendMessage) {
         notifyRetained(player);
     }

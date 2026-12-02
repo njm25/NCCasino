@@ -3235,7 +3235,9 @@ public class SlotsMachine extends DealerInventory implements TerminableSession {
             plugin.getLogger().warning(what + owed + " queued as a pending payout.");
         } else {
             plugin.getLogger().severe(what + owed
-                + " could not be banked or queued either and requires manual reconciliation.");
+                + " could not be banked or saved to disk. If the pending payout store says it is held in"
+                + " memory, it is still paid automatically: do not pay it by hand unless it is still owed"
+                + " after a restart. Otherwise manual reconciliation is required.");
         }
     }
 
@@ -4296,13 +4298,13 @@ public class SlotsMachine extends DealerInventory implements TerminableSession {
             amount,
             context
         );
-        boolean persisted = plugin.getPendingPayoutStore().addPendingPayout(payout);
+        boolean persisted = (plugin.getPendingPayoutStore().addPendingPayout(payout) || plugin.getPendingPayoutStore().isHeld(payout));
         if (persisted && player != null && player.isOnline()) {
             // Closed mid-spin while still online: pay now, not at the next login.
             plugin.deliverOwedWinningsSoon(java.util.List.of(playerId));
         }
         if (!persisted) {
-            plugin.getLogger().severe("[NCCasino] Slots pending payout failed to persist for " + playerId
+            plugin.getLogger().severe("[NCCasino] Slots pending payout was refused (not recorded) for " + playerId
                 + " at dealer " + internalName + " (amount=" + amount
                 + "); attempting a live fallback only if the player is still safely online.");
             boolean fallbackDelivered = amount <= 0
@@ -4311,7 +4313,7 @@ public class SlotsMachine extends DealerInventory implements TerminableSession {
                 plugin.getLogger().severe("[NCCasino] Slots termination payout requires manual reconciliation -- player="
                     + playerId + ", dealer=" + internalName + ", game=Slots, amount=" + amount
                     + ", currencyMode=" + currencyMode + ", context=" + context
-                    + ". It could not be delivered live or durably queued and the client is terminating.");
+                    + ". It was not recorded and could not be delivered live; the client is terminating.");
             }
         }
     }

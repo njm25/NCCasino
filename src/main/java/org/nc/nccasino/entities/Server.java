@@ -534,7 +534,7 @@ public abstract class Server extends DealerInventory {
         if (plugin.getPendingPayoutStore() == null) {
             plugin.getLogger().severe("[NCCasino] " + resolveGameType() + " payout of " + amount
                 + " for " + playerId + " failed to deliver and could not be durably retained"
-                + " -- money genuinely lost.");
+                + " -- not recorded (refused by the pending payout store), requires manual reconciliation.");
             return;
         }
         org.nc.nccasino.payout.PendingPayout payout = org.nc.nccasino.payout.PendingPayout.create(
@@ -547,11 +547,11 @@ public abstract class Server extends DealerInventory {
             amount,
             org.nc.nccasino.payout.PayoutMessages.committedResultContext(resolveGameType())
         );
-        boolean persisted = plugin.getPendingPayoutStore().addPendingPayout(payout);
+        boolean persisted = (plugin.getPendingPayoutStore().addPendingPayout(payout) || plugin.getPendingPayoutStore().isHeld(payout));
         if (!persisted) {
             plugin.getLogger().severe("[NCCasino] " + resolveGameType() + " payout of " + amount
-                + " for " + playerId + " failed to deliver AND failed to persist as a pending payout"
-                + " -- money genuinely lost.");
+                + " for " + playerId + " failed to deliver AND was refused by the pending payout store (not recorded)"
+                + " -- not recorded (refused by the pending payout store), requires manual reconciliation.");
         }
     }
 

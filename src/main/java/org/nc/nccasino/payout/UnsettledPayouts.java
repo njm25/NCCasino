@@ -71,10 +71,15 @@ public final class UnsettledPayouts {
         );
 
         boolean persisted = plugin.getPendingPayoutStore().addPendingPayout(payout);
-        if (!persisted) {
+        if (!persisted && plugin.getPendingPayoutStore().isHeld(payout)) {
             plugin.getLogger().severe("[NCCasino] " + gameType + " payout remainder of " + amount
-                + " for " + playerId + " could not be delivered, banked, or durably retained."
-                + " This requires manual reconciliation -- the money is genuinely at risk.");
+                + " for " + playerId + " is not on disk yet. It is held in memory and paid automatically"
+                + " once saved or at the player's next join this session -- do not pay it by hand"
+                + " unless it is still owed after a restart.");
+        } else if (!persisted) {
+            plugin.getLogger().severe("[NCCasino] " + gameType + " payout remainder of " + amount
+                + " for " + playerId + " could not be delivered or banked and was refused by the pending"
+                + " payout store (not recorded). This requires manual reconciliation.");
         }
         return persisted;
     }

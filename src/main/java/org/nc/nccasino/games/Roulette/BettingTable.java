@@ -618,9 +618,9 @@ public class BettingTable extends DealerInventory {
                 totalPayoutFinal,
                 PayoutMessages.disconnectedMidGameContext("Roulette")
             );
-            boolean persisted = plugin.getPendingPayoutStore().addPendingPayout(payout);
+            boolean persisted = (plugin.getPendingPayoutStore().addPendingPayout(payout) || plugin.getPendingPayoutStore().isHeld(payout));
             if (!persisted) {
-                plugin.getLogger().warning("[NCCasino] Roulette pending payout failed to persist for " + playerId + ".");
+                plugin.getLogger().warning("[NCCasino] Roulette pending payout was refused (not recorded) for " + playerId + ".");
             }
             rouletteInventory.finalizeRoundResolution(playerId);
         } else {
@@ -1371,10 +1371,10 @@ private boolean isValidSlotPage2(int slot) {
             amount,
             PayoutMessages.committedResultContext("Roulette")
         );
-        boolean persisted = plugin.getPendingPayoutStore().addPendingPayout(payout);
+        boolean persisted = (plugin.getPendingPayoutStore().addPendingPayout(payout) || plugin.getPendingPayoutStore().isHeld(payout));
         if (!persisted) {
             plugin.getLogger().severe("[NCCasino] Roulette payout of " + amount + " for " + playerId
-                + " failed to deliver AND failed to persist as a pending payout -- money genuinely lost.");
+                + " failed to deliver AND was refused by the pending payout store (not recorded) -- requires manual reconciliation.");
         }
     }
 

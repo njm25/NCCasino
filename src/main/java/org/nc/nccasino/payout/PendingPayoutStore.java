@@ -448,6 +448,17 @@ public class PendingPayoutStore {
         return journalCurrent;
     }
 
+    /**
+     * Whether this exact record is owed by the store (on disk or held in
+     * memory for a retry). A caller whose {@link #addPendingPayout} returned
+     * {@code false} must check this before paying the player another way:
+     * a held record is delivered later, so a second payment would pay twice.
+     * It is {@code false} only when the record was refused (an id collision).
+     */
+    public synchronized boolean isHeld(PendingPayout payout) {
+        return payout != null && payout.equals(byId.get(payout.id()));
+    }
+
     public synchronized List<PendingPayout> getPending(UUID playerId) {
         return List.copyOf(byPlayer.getOrDefault(playerId, List.of()));
     }

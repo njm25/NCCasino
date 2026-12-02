@@ -218,6 +218,8 @@ class PendingPayoutStoreTest {
 
         assertTrue(store.addPendingPayout(original));
         assertFalse(store.addPendingPayout(collision));
+        assertTrue(store.isHeld(original));
+        assertFalse(store.isHeld(collision), "a refused record is not held: only then may a caller pay directly");
 
         assertEquals(java.util.List.of(original), store.getPending(playerId));
     }
@@ -335,8 +337,12 @@ class PendingPayoutStoreTest {
 
         // Neither pending-payouts.yml nor the journal can be written here, so
         // the store reports it as not durable, but the player is still owed it.
-        assertFalse(store.addPendingPayout(payout(playerId, UUID.randomUUID(), 10)));
+        PendingPayout held = payout(playerId, UUID.randomUUID(), 10);
+        assertFalse(store.addPendingPayout(held));
         assertTrue(store.hasPending(playerId));
+        // Mines, Dragon and Slots pay directly only when this is false; a held
+        // record is delivered later, so paying it now as well would pay twice.
+        assertTrue(store.isHeld(held));
         assertFalse(store.flush());
     }
 

@@ -261,9 +261,9 @@ public class RockPaperScissorsServer extends Server {
             amount,
             context
         );
-        boolean persisted = plugin.getPendingPayoutStore().addPendingPayout(pendingPayout);
+        boolean persisted = (plugin.getPendingPayoutStore().addPendingPayout(pendingPayout) || plugin.getPendingPayoutStore().isHeld(pendingPayout));
         if (!persisted) {
-            plugin.getLogger().warning("[NCCasino] Rock Paper Scissors pending payout failed to persist for " + playerId + ".");
+            plugin.getLogger().warning("[NCCasino] Rock Paper Scissors pending payout was refused (not recorded) for " + playerId + ".");
         }
     }
 

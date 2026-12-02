@@ -2118,9 +2118,9 @@ private void fillDecorativeSlots(int[] slots, Material material) {
             amount,
             PayoutMessages.endedMidGameContext(reason, "Roulette")
         );
-        boolean persisted = plugin.getPendingPayoutStore().addPendingPayout(payout);
+        boolean persisted = (plugin.getPendingPayoutStore().addPendingPayout(payout) || plugin.getPendingPayoutStore().isHeld(payout));
         if (!persisted) {
-            plugin.getLogger().warning("[NCCasino] Roulette shutdown win payout failed to persist for " + playerId + ".");
+            plugin.getLogger().warning("[NCCasino] Roulette shutdown win payout was refused (not recorded) for " + playerId + ".");
         }
     }
 
@@ -2164,9 +2164,9 @@ private void fillDecorativeSlots(int[] slots, Material material) {
             total,
             PayoutMessages.serverRestartRefundContext("Roulette")
         );
-        boolean persisted = plugin.getPendingPayoutStore().addPendingPayout(payout);
+        boolean persisted = (plugin.getPendingPayoutStore().addPendingPayout(payout) || plugin.getPendingPayoutStore().isHeld(payout));
         if (!persisted) {
-            plugin.getLogger().warning("[NCCasino] Roulette shutdown refund failed to persist for " + playerId + ".");
+            plugin.getLogger().warning("[NCCasino] Roulette shutdown refund was refused (not recorded) for " + playerId + ".");
         }
     }
 
