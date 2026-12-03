@@ -395,6 +395,14 @@ actual implementation, and update this section.
   re-split counterpart of `split-success` ("Hand split!"), not an
   instruction or an offer to split. Translate it as a completed action
   ("Hand split again!").
+- **`betting.special-items-refused` tells a player why some of their
+  item-currency stacks were skipped.** `CurrencyItemRules` refuses a stack
+  with a custom or item name, lore, enchantments, custom model data or an
+  item model, or durability damage ("damage" = a worn item, not harm to the
+  player). Such stacks are neither counted nor taken; they stay in the
+  player's inventory. It is sent once per player per server run
+  (`CurrencyItemRules.NOTIFIED`). "Lore" is the item's extra description
+  lines: use the locale's Minecraft word, or a plain "description".
 - **`blackjack-settings.*hits-soft-17*` / `admin.hits-soft-17-lore-*` are the
   dealer's 17 rule, an admin setting.** "Soft 17" is the standard Blackjack
   term for a 17 that counts an Ace as 11 (Ace + 6); "hard 17" has no Ace
