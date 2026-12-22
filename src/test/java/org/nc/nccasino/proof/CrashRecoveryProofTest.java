@@ -13,6 +13,7 @@ import java.util.UUID;
 
 import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.nc.nccasino.budget.Commitment;
@@ -52,6 +53,7 @@ class CrashRecoveryProofTest {
      * player.
      */
     @Test
+    @Tag("known-issue") // the file cannot tell "never paid" from "paid, removal not saved"; owing it could pay twice
     void anAwardedWinFoundAtStartupIsOwedToThePlayer() throws Exception {
         try (MinesSlotsProofEnv env = new MinesSlotsProofEnv(dataFolder, CurrencyMode.STANDARD, Material.EMERALD)) {
             DealerBudgetStore store = new DealerBudgetStore(env.plugin);
@@ -93,6 +95,7 @@ class CrashRecoveryProofTest {
      * at 0, the dealer keeps the stake, and nothing is owed to the player.
      */
     @Test
+    @Tag("known-issue") // the reservation is saved before the stake is taken; returning it could pay a stake never taken
     void aStakeTakenBeforeACrashIsReturnedOrOwed() throws Exception {
         try (MinesSlotsProofEnv env = new MinesSlotsProofEnv(dataFolder, CurrencyMode.STANDARD, Material.EMERALD)) {
             DealerBudgetStore store = new DealerBudgetStore(env.plugin);

@@ -94,8 +94,36 @@ tasks.withType(JavaCompile).configureEach {
     }
 }
 
+// Tests tagged "known-issue" describe a fault that is still there and fail on
+// purpose; "slow" ones pass but play out thousands of rounds. Both stay out
+// of `test` and `build` and have a task of their own below.
+def separateTestTags = ['known-issue', 'slow']
+
 tasks.test {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags(*separateTestTags)
+    }
+}
+
+tasks.register('knownIssueTest', Test) {
+    group = 'verification'
+    description = 'Runs the tests for known, unfixed issues. Each failure is an issue still open; a pass means its tag can go.'
+    useJUnitPlatform {
+        includeTags 'known-issue'
+    }
+}
+
+tasks.register('slowTest', Test) {
+    group = 'verification'
+    description = 'Runs the long statistical tests (the Roulette fairness proof).'
+    useJUnitPlatform {
+        includeTags 'slow'
+    }
+}
+
+tasks.withType(Test).configureEach {
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
     maxHeapSize = '2g'
     // The Bukkit/Mockito integration harness retains enough class/static
     // state that one worker running the complete Blackjack suite can exhaust

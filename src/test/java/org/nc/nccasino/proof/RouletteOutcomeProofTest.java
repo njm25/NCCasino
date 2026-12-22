@@ -34,6 +34,7 @@ import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
@@ -56,6 +57,7 @@ import org.nc.nccasino.proof.ProofKit.PaperScheduler;
  * equally likely spin is played out once and the winning number counted.
  * Default 30 s betting timer, one player watching, no bets.
  */
+@Tag("slow") // plays out every equally likely spin; run it with gradlew slowTest
 class RouletteOutcomeProofTest {
 
     private MockedStatic<Bukkit> bukkit;
