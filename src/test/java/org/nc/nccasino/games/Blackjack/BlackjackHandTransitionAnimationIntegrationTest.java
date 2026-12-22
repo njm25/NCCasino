@@ -95,7 +95,7 @@ class BlackjackHandTransitionAnimationIntegrationTest {
             }
             assertEquals(8, h.inventory.activeHandCardCountForTest(alice.getUniqueId()));
 
-            h.click(alice, BlackjackSlotLayout.ACTION_DOUBLE_SLOT); // Stand in the two-action layout
+            h.click(alice, BlackjackSlotLayout.ACTION_STAND_SLOT); // the decision opened with the full row, so Stand stays there
             advanceUntil(h, () -> h.inventory.activeHandIndexForTest(alice.getUniqueId()) == 1
                 && h.inventory.turnTimerSecondsRemainingForTest() > 0, 500);
             assertNotNull(item(h, alice, BlackjackSlotLayout.ACTION_STAND_SLOT));
