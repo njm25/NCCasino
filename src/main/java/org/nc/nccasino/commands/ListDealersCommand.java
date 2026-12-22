@@ -60,7 +60,7 @@ public class ListDealersCommand implements CasinoCommand {
                     "name",
                     dealerName,
                     "game",
-                    localizedGameType(sender, gameType)
+                    localizedGameType(plugin, sender, gameType)
                 ));
             }
         } else {
@@ -70,7 +70,7 @@ public class ListDealersCommand implements CasinoCommand {
         return true;
     }
 
-    private String localizedGameType(CommandSender sender, String gameType) {
+    static String localizedGameType(Nccasino plugin, CommandSender sender, String gameType) {
         if (gameType == null) {
             return String.valueOf(gameType);
         }

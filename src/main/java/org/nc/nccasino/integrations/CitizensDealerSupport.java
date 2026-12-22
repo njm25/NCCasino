@@ -9,6 +9,7 @@ import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
@@ -65,6 +66,9 @@ public final class CitizensDealerSupport {
     static final String META_DEALER_ID = "nccasino-dealer-id";
     /** Key under which the configured dealer name is persisted on the NPC. */
     static final String META_INTERNAL_NAME = "nccasino-internal-name";
+
+    /** Set under {@code dealers.<name>} while the dealer has no body because its NPC was removed. */
+    static final String NPC_REMOVED = ".citizens-npc-removed";
 
     /** How long an admin has to right-click the NPC they want to bind. */
     private static final long BIND_TIMEOUT_TICKS = 30 * 20L;
@@ -551,8 +555,9 @@ public final class CitizensDealerSupport {
      * Citizens' command, not ours, and an admin running it -- or
      * {@code /npc remove --all} -- is saying something about their NPCs, not
      * asking NCCasino to destroy a casino's worth of game settings, chip sizes
-     * and currency. The configured dealer survives, ready to be bound to another
-     * NPC; removing it for good is still {@code /ncc delete <name>}.
+     * and currency. The configured dealer survives but has no body to click, so
+     * it is marked for {@link #placeAgain}; removing it for good is still
+     * {@code /ncc delete <name>}.
      */
     static void forgetRemovedNpc(NPC npc) {
         String internalName = readNpcString(npc, META_INTERNAL_NAME);
@@ -563,7 +568,13 @@ public final class CitizensDealerSupport {
         npc.data().remove(META_DEALER_ID);
         npc.data().remove(META_INTERNAL_NAME);
         plugin.getLogger().info("The Citizens NPC hosting dealer '" + internalName
-            + "' was removed; the dealer's settings are kept. Use /ncc delete " + internalName + " to remove them.");
+            + "' was removed; the dealer's settings are kept. Use /ncc create " + internalName
+            + " to place the dealer again, or /ncc delete " + internalName + " to remove it.");
+        String path = "dealers." + internalName;
+        if (plugin.getConfig().contains(path + ".game")) {
+            plugin.getConfig().set(path + NPC_REMOVED, true);
+            plugin.saveConfig();
+        }
 
         UUID lastBody = lastKnownBody.remove(npc.getUniqueId());
         Entity entity = npc.getEntity();
@@ -598,6 +609,31 @@ public final class CitizensDealerSupport {
         if (lastBody != null) {
             Dealer.removeDealerFromMap(lastBody);
         }
+    }
+
+    /**
+     * Gives a dealer whose NPC was removed a new body, a villager where
+     * {@code player} stands, with every setting it had. From there it can be
+     * bound to another NPC.
+     *
+     * @return false, having done nothing, unless the dealer's NPC was removed
+     */
+    public static boolean placeAgain(Player player, String internalName) {
+        String path = "dealers." + internalName;
+        if (plugin == null || !plugin.getConfig().getBoolean(path + NPC_REMOVED)) {
+            return false;
+        }
+        plugin.getConfig().set(path + NPC_REMOVED, null);
+        String gameType = plugin.getConfig().getString(path + ".game", "Blackjack");
+        String displayName = plugin.getConfig().getString(path + ".display-name", "Dealer");
+        Mob body = Dealer.spawnDealer(
+            plugin, player.getLocation(), displayName, internalName, gameType, EntityType.VILLAGER);
+        Dealer.updateGameType(body, gameType, plugin.getConfig().getInt(path + ".timer", 30),
+            plugin.getConfig().getString(path + ".animation-message", "NCCasino"), displayName, readChipSizes(path),
+            plugin.getConfig().getString(path + ".currency.material", "EMERALD"),
+            plugin.getConfig().getString(path + ".currency.name", "Emerald"));
+        saveDealerLocation(internalName, body.getLocation());
+        return true;
     }
 
     /**

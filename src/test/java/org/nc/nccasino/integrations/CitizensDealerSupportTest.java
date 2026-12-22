@@ -6,26 +6,36 @@ import net.citizensnpcs.api.event.NPCDespawnEvent;
 import net.citizensnpcs.api.npc.MetadataStore;
 import net.citizensnpcs.api.npc.NPC;
 import net.citizensnpcs.api.npc.NPCRegistry;
+import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Mob;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.nc.nccasino.Nccasino;
 import org.nc.nccasino.entities.Dealer;
 
 import java.lang.reflect.Field;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.logging.Logger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -72,6 +82,7 @@ class CitizensDealerSupportTest {
 
         plugin = mock(Nccasino.class);
         when(plugin.getLogger()).thenReturn(Logger.getLogger("CitizensDealerSupportTest"));
+        when(plugin.getConfig()).thenReturn(new YamlConfiguration());
         setPrivateStatic("plugin", plugin);
         setPrivateStatic("available", true);
         lastKnownBodyMap().clear();
@@ -153,6 +164,50 @@ class CitizensDealerSupportTest {
         verify(plugin).deleteAssociatedInventories(dealerId, internalName);
         assertFalse(data.containsKey("nccasino-dealer-id"), "NPC-side record must still be cleared");
         assertFalse(data.containsKey("nccasino-internal-name"));
+    }
+
+    @Test
+    @DisplayName("a dealer whose NPC was removed can be placed again with its settings, once")
+    void aDealerWhoseNpcWasRemovedCanBePlacedAgain(@TempDir Path folder) {
+        FileConfiguration config = plugin.getConfig();
+        config.set("dealers.highroller.game", "Mines");
+        config.set("dealers.highroller.display-name", "Ace");
+        config.set("dealers.highroller.timer", 12);
+        config.set("dealers.highroller.chip-sizes.size1", 7);
+        config.set("dealers.highroller.currency.material", "DIAMOND");
+        config.set("dealers.highroller.currency.name", "Gem");
+        config.set("dealers.other.game", "Slots");
+        when(plugin.getDataFolder()).thenReturn(folder.toFile());
+        Map<String, Object> data = new HashMap<>();
+        data.put("nccasino-dealer-id", UUID.randomUUID().toString());
+        data.put("nccasino-internal-name", "highroller");
+        MetadataStore store = wireStore(data);
+        NPC npc = mock(NPC.class);
+        when(npc.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(npc.data()).thenReturn(store);
+        World world = mock(World.class);
+        when(world.getName()).thenReturn("world");
+        Location spot = new Location(world, 4.5, 64, 9.5);
+        Player admin = mock(Player.class);
+        when(admin.getLocation()).thenReturn(spot);
+        Mob body = mock(Mob.class);
+        when(body.getLocation()).thenReturn(spot);
+
+        try (MockedStatic<Dealer> dealer = Mockito.mockStatic(Dealer.class)) {
+            dealer.when(() -> Dealer.spawnDealer(any(), any(), any(), any(), any(), any())).thenReturn(body);
+            assertFalse(CitizensDealerSupport.placeAgain(admin, "highroller"), "its NPC is still there");
+
+            CitizensDealerSupport.forgetRemovedNpc(npc);
+
+            assertFalse(CitizensDealerSupport.placeAgain(admin, "other"), "not a dealer whose NPC was removed");
+            assertTrue(CitizensDealerSupport.placeAgain(admin, "highroller"));
+            dealer.verify(() -> Dealer.spawnDealer(plugin, spot, "Ace", "highroller", "Mines", EntityType.VILLAGER));
+            dealer.verify(() -> Dealer.updateGameType(
+                body, "Mines", 12, "NCCasino", "Ace", List.of(7), "DIAMOND", "Gem"));
+            assertFalse(CitizensDealerSupport.placeAgain(admin, "highroller"), "only one body");
+        }
+        assertEquals(4.5, YamlConfiguration.loadConfiguration(folder.resolve("data/dealers.yaml").toFile())
+            .getDouble("dealers.highroller.X"));
     }
 
     @Test

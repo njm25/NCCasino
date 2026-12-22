@@ -13,6 +13,7 @@ import org.nc.nccasino.components.AdminMenu;
 import org.nc.nccasino.components.GameOptionsMenu;
 import org.nc.nccasino.entities.Dealer;
 import org.nc.nccasino.helpers.SoundHelper;
+import org.nc.nccasino.integrations.CitizensDealerSupport;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Mob;
 
@@ -78,6 +79,19 @@ public class CreateCommand implements CasinoCommand {
         // A dot would split the name into nested config paths (dealers.a.b).
         if (!isValidDealerName(internalName)) {
             sender.sendMessage(plugin.getLocalization().text(sender, "commands.usage-create"));
+            return true;
+        }
+
+        // A dealer whose Citizens NPC was removed has settings but no body:
+        // this puts it back where the player stands, ready to be bound again.
+        if (CitizensDealerSupport.placeAgain(player, internalName)) {
+            sender.sendMessage(plugin.getLocalization().text(
+                sender,
+                "game-options.created",
+                "game",
+                ListDealersCommand.localizedGameType(
+                    plugin, sender, plugin.getConfig().getString("dealers." + internalName + ".game"))
+            ));
             return true;
         }
 
