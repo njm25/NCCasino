@@ -11,11 +11,13 @@ Blackjack, Roulette, Baccarat, Mines, Dragon Descent, Coin Flip (against another
 ## Requirements
 
 - Minecraft 1.21 (1.21.0) through 26.3, on Spigot or Paper.
+  - Paper 26.4.1 also passed our tests, using an alpha build of Paper. Spigot 26.4 has not been tested.
   - On servers older than a game feature, that feature is simply left out. For example, mobs the server cannot spawn are hidden from the dealer pickers.
 - Java 21 or newer (or whatever your server version needs).
 - Optional: [Vault](https://www.spigotmc.org/resources/vault.34315/) with an economy plugin, for dealers that play for money instead of items.
 - Optional: [Citizens](https://www.spigotmc.org/resources/citizens.13811/), for NPC dealers. Use the Citizens build made for your server version:
   - On 26.3, use Citizens 2.0.44 or newer; 2.0.43 does not load there.
+  - On 26.4.1, use Citizens 2.0.45 (build 4287) or newer.
   - On Spigot 1.21.11, Citizens 2.0.43 cannot spawn player-type NPCs (a Citizens bug); 2.0.41 works.
 
 ## Installing and upgrading
