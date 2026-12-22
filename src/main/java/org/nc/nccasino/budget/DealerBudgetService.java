@@ -178,9 +178,21 @@ public class DealerBudgetService {
             dealerInternalName, settings.underwritingBaseline(), Instant.now().getEpochSecond());
     }
 
-    /** Applies any elapsed refill periods. Cheap and idempotent within a period. */
+    /**
+     * Applies any elapsed refill periods. Cheap and idempotent within a period.
+     *
+     * <p>A LIMITED dealer without a refill has no clock to run: it is stopped
+     * here, so a refill turned on later starts then instead of paying every
+     * period since the dealer was first used.
+     */
     public void refreshFunding(String dealerInternalName, DealerBudgetSettings settings) {
-        if (settings == null || !settings.hasRefill()) {
+        if (settings == null) {
+            return;
+        }
+        if (!settings.hasRefill()) {
+            if (settings.mode().isLimited()) {
+                store.stopRefillClock(dealerInternalName);
+            }
             return;
         }
         store.applyRefill(dealerInternalName, settings, Instant.now().getEpochSecond());

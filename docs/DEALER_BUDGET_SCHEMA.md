@@ -269,7 +269,10 @@ whole periods only, never to "now". Two consequences:
   dealer touched at 59 minutes past every hour still refills hourly.
 
 `0` means the clock has never started; the next access starts it and grants
-nothing, so a newly created dealer is not handed back-dated refills.
+nothing, so a newly created dealer is not handed back-dated refills. A dealer
+whose `refill-mode` is `NONE` has no running clock: its next bet sets the value
+back to `0`, so a refill turned on later starts then and is not paid for the
+time before.
 
 ## The invariant
 

@@ -410,6 +410,28 @@ class DealerBudgetServiceTest {
 
     // ---- refills ---------------------------------------------------------
 
+    /**
+     * A refill turned on for a dealer that has long been running without one
+     * starts its clock then. It used to start when the dealer was first used,
+     * so the first bet paid every period since that day at once.
+     */
+    @Test
+    void aRefillTurnedOnLaterDoesNotPayForTheTimeBeforeItWasOn() {
+        makeLimited("5000", 1);
+        store.deposit(DEALER, money("50"));
+        long threeDaysAgo = java.time.Instant.now().getEpochSecond() - 3 * 24 * 3600L;
+        store.state(DEALER).setRefillBoundary(threeDaysAgo);
+        service.admit(DEALER, Exposure.of(money("10"), money("20")));
+
+        config.set("dealers." + DEALER + ".budget.refill-mode", "ADD");
+        config.set("dealers." + DEALER + ".budget.refill-amount", "100");
+        config.set("dealers." + DEALER + ".budget.refill-period", "1h");
+        service.admit(DEALER, Exposure.of(money("10"), money("20")));
+
+        assertEquals(0, store.liveBalance(DEALER).compareTo(money("50")),
+            "72 hours without a refill must not be paid out on the first bet: " + store.liveBalance(DEALER));
+    }
+
     @Test
     void anElapsedRefillPeriodIsAppliedWhenTheDealerIsNextUsed() {
         makeLimited("10000", 1);

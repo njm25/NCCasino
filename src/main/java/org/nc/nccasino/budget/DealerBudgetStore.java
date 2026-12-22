@@ -599,6 +599,17 @@ public class DealerBudgetStore {
         return applied == null ? 0L : applied;
     }
 
+    /** Stops a dealer's refill clock. Writes only when one was running. */
+    public synchronized void stopRefillClock(String dealer) {
+        if (state(dealer).refillBoundaryEpochSeconds() <= 0L) {
+            return;
+        }
+        mutate(dealer, state -> {
+            state.setRefillBoundary(0L);
+            return Boolean.TRUE;
+        });
+    }
+
     // ---- reservations -------------------------------------------------
 
     /**
