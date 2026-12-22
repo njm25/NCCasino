@@ -14,6 +14,7 @@ import org.nc.nccasino.currency.MoneyHelper;
 
 import java.io.File;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
@@ -109,7 +110,17 @@ public class PendingPayoutStore {
             if (section != null) {
                 for (String idKey : section.getKeys(false)) {
                     try {
-                        indexAdd(readRecord(section, idKey));
+                        PendingPayout payout = readRecord(section, idKey);
+                        if (byId.containsKey(payout.id())) {
+                            // One id written twice (upper and lower case, by hand):
+                            // it is one debt, and only one of the two can be marked paid.
+                            plugin.getLogger().warning("[NCCasino] Pending payout record '" + idKey
+                                + "' appears twice in pending-payouts.yml; the first is used and this one"
+                                + " is kept under 'unloaded'");
+                            storeFile().preserve("payouts." + idKey);
+                            continue;
+                        }
+                        indexAdd(payout);
                     } catch (IllegalArgumentException | NullPointerException e) {
                         plugin.getLogger().log(Level.WARNING,
                             "[NCCasino] Skipping malformed pending payout record '" + idKey
@@ -210,12 +221,30 @@ public class PendingPayoutStore {
         CurrencyMode mode = CurrencyMode.valueOf(section.getString(idKey + ".currency-mode", "STANDARD"));
         String material = section.getString(idKey + ".currency-material", null);
         String currencyName = section.getString(idKey + ".currency-name", "");
-        double amount = section.getDouble(idKey + ".amount", 0);
+        double amount = readAmount(section.get(idKey + ".amount"));
         long createdAt = section.getLong(idKey + ".created-at", System.currentTimeMillis());
         String context = section.getString(idKey + ".context", "");
 
         return new PendingPayout(
             id, playerId, gameType, dealer, mode, material, currencyName, amount, createdAt, context);
+    }
+
+    /**
+     * A quoted number in a hand-edited file is still that number. Anything
+     * that is not a number makes the record malformed (kept, not paid)
+     * instead of a payout of zero, which would be delivered and dropped.
+     */
+    private static double readAmount(Object raw) {
+        if (raw == null) {
+            return 0d;
+        }
+        double amount = raw instanceof Number number
+            ? number.doubleValue()
+            : new BigDecimal(String.valueOf(raw).trim()).doubleValue();
+        if (!Double.isFinite(amount)) {
+            throw new IllegalArgumentException("amount is not a usable number: " + raw);
+        }
+        return amount;
     }
 
     private static void writeRecord(FileConfiguration config, PendingPayout payout) {
@@ -636,7 +665,7 @@ public class PendingPayoutStore {
             return payout.amount();
         }
 
-        int wholeAmount = MoneyHelper.probabilisticItemAmount(
+        long wholeAmount = MoneyHelper.probabilisticItemUnits(
             payout.amount(),
             ThreadLocalRandom.current().nextDouble()
         );

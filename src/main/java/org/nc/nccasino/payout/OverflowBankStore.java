@@ -9,6 +9,7 @@ import org.nc.nccasino.currency.CurrencyMode;
 
 import java.io.File;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -105,7 +106,7 @@ public class OverflowBankStore {
                         playerSection.getString(currencyKey + ".mode", "STANDARD"));
                     String material = playerSection.getString(currencyKey + ".material", null);
                     String name = playerSection.getString(currencyKey + ".name", "");
-                    long amount = playerSection.getLong(currencyKey + ".amount", 0L);
+                    long amount = readAmount(playerSection.get(currencyKey + ".amount"));
                     if (amount <= 0) {
                         continue;
                     }
@@ -118,6 +119,21 @@ public class OverflowBankStore {
                     storeFile().preserve("banks." + playerKey + "." + currencyKey);
                 }
             }
+        }
+    }
+
+    /** A quoted number in a hand-edited file is still that number; anything else is malformed, never zero. */
+    private static long readAmount(Object raw) {
+        if (raw == null) {
+            return 0L;
+        }
+        if (raw instanceof Number number) {
+            return number.longValue();
+        }
+        try {
+            return new BigDecimal(String.valueOf(raw).trim()).longValueExact();
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("amount is not a whole number: " + raw, e);
         }
     }
 

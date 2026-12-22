@@ -36,6 +36,9 @@ public final class Money {
 
     public static final BigDecimal ZERO = BigDecimal.ZERO.setScale(SCALE, RoundingMode.UNNECESSARY);
 
+    /** Far beyond any real amount, and small enough that setScale stays cheap. */
+    private static final int MAX_PARSED_SCALE = 100;
+
     private Money() {
     }
 
@@ -74,7 +77,12 @@ public final class Money {
             return null;
         }
         try {
-            return of(new BigDecimal(stored.trim()));
+            BigDecimal value = new BigDecimal(stored.trim());
+            if (Math.abs((long) value.scale()) > MAX_PARSED_SCALE) {
+                // 1E+2147483647 is a number, but not one any arithmetic here can hold.
+                return null;
+            }
+            return of(value);
         } catch (NumberFormatException e) {
             return null;
         }
