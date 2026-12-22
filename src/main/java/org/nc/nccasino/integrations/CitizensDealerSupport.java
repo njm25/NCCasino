@@ -626,8 +626,15 @@ public final class CitizensDealerSupport {
         plugin.getConfig().set(path + NPC_REMOVED, null);
         String gameType = plugin.getConfig().getString(path + ".game", "Blackjack");
         String displayName = plugin.getConfig().getString(path + ".display-name", "Dealer");
+        Map<String, Object> kept = plugin.getConfig().getConfigurationSection(path).getValues(true);
         Mob body = Dealer.spawnDealer(
             plugin, player.getLocation(), displayName, internalName, gameType, EntityType.VILLAGER);
+        // spawnDealer saves a new dealer's defaults over the settings.
+        kept.forEach((key, value) -> {
+            if (!(value instanceof ConfigurationSection)) {
+                plugin.getConfig().set(path + "." + key, value);
+            }
+        });
         Dealer.updateGameType(body, gameType, plugin.getConfig().getInt(path + ".timer", 30),
             plugin.getConfig().getString(path + ".animation-message", "NCCasino"), displayName, readChipSizes(path),
             plugin.getConfig().getString(path + ".currency.material", "EMERALD"),

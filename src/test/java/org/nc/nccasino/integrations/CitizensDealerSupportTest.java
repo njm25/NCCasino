@@ -173,6 +173,8 @@ class CitizensDealerSupportTest {
         config.set("dealers.highroller.game", "Mines");
         config.set("dealers.highroller.display-name", "Ace");
         config.set("dealers.highroller.timer", 12);
+        config.set("dealers.highroller.default-mines", 9);
+        config.set("dealers.highroller.animation-message", "Dig in");
         config.set("dealers.highroller.chip-sizes.size1", 7);
         config.set("dealers.highroller.currency.material", "DIAMOND");
         config.set("dealers.highroller.currency.name", "Gem");
@@ -194,7 +196,16 @@ class CitizensDealerSupportTest {
         when(body.getLocation()).thenReturn(spot);
 
         try (MockedStatic<Dealer> dealer = Mockito.mockStatic(Dealer.class)) {
-            dealer.when(() -> Dealer.spawnDealer(any(), any(), any(), any(), any(), any())).thenReturn(body);
+            dealer.when(() -> Dealer.spawnDealer(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+                // The real one saves a new dealer's defaults under this name.
+                config.set("dealers.highroller.timer", 0);
+                config.set("dealers.highroller.animation-message", "NCCasino - Mines");
+                config.set("dealers.highroller.default-mines", 3);
+                config.set("dealers.highroller.chip-sizes.size1", 1);
+                config.set("dealers.highroller.currency.material", "EMERALD");
+                config.set("dealers.highroller.currency.name", "Emerald");
+                return body;
+            });
             assertFalse(CitizensDealerSupport.placeAgain(admin, "highroller"), "its NPC is still there");
 
             CitizensDealerSupport.forgetRemovedNpc(npc);
@@ -203,7 +214,8 @@ class CitizensDealerSupportTest {
             assertTrue(CitizensDealerSupport.placeAgain(admin, "highroller"));
             dealer.verify(() -> Dealer.spawnDealer(plugin, spot, "Ace", "highroller", "Mines", EntityType.VILLAGER));
             dealer.verify(() -> Dealer.updateGameType(
-                body, "Mines", 12, "NCCasino", "Ace", List.of(7), "DIAMOND", "Gem"));
+                body, "Mines", 12, "Dig in", "Ace", List.of(7), "DIAMOND", "Gem"));
+            assertEquals(9, config.getInt("dealers.highroller.default-mines"));
             assertFalse(CitizensDealerSupport.placeAgain(admin, "highroller"), "only one body");
         }
         assertEquals(4.5, YamlConfiguration.loadConfiguration(folder.resolve("data/dealers.yaml").toFile())
