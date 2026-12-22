@@ -2,6 +2,7 @@ package org.nc.nccasino.games.Blackjack;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -3153,6 +3154,7 @@ private void registerListener() {
         if (active && view.getPlayerId().equals(currentPlayerId)) {
             for (Map.Entry<BlackjackAction, Integer> entry : currentPlayerActionLayout().entrySet()) {
                 target.setItem(entry.getValue(), buildActionItem(entry.getKey(), viewer));
+                shownActions.add(entry.getKey());
             }
         }
 
@@ -4349,7 +4351,35 @@ private void registerListener() {
         if (hand == null) {
             return Map.of();
         }
-        return BlackjackActionLayout.layout(availableActionsForHand(currentPlayer, hand));
+        return actionLayoutForDecision(currentPlayer, hand);
+    }
+
+    /**
+     * The hand whose decision {@link #actionRowCentered} was settled for, or
+     * {@code null} when the next layout computed opens a new decision.
+     */
+    private BlackjackHand actionRowHand;
+    /** Whether the current decision opened with only Hit and Stand -- see {@link BlackjackActionLayout#layout(List, boolean)}. */
+    private boolean actionRowCentered;
+    /** The actions the current player has actually been shown during this decision; nothing else may be clicked. */
+    private final Set<BlackjackAction> shownActions = EnumSet.noneOf(BlackjackAction.class);
+    /** Players whose action-row clicks may still be aimed at the insurance prompt -- see {@link #ignoreActionRowBriefly}. */
+    private final Set<UUID> actionRowIgnored = new HashSet<>();
+
+    /**
+     * What the player can do right now, in slots that stay put for the whole
+     * decision. Rendering and click dispatch both use this, so the item the
+     * player sees and the action a click runs cannot drift apart when the
+     * player's balance changes mid-decision.
+     */
+    private Map<BlackjackAction, Integer> actionLayoutForDecision(Player player, BlackjackHand hand) {
+        List<BlackjackAction> actions = availableActionsForHand(player, hand);
+        if (actionRowHand != hand) {
+            actionRowHand = hand;
+            actionRowCentered = BlackjackActionLayout.isCenteredPair(actions);
+            shownActions.clear();
+        }
+        return BlackjackActionLayout.layout(actions, actionRowCentered);
     }
 
     /**
@@ -4443,6 +4473,7 @@ private void registerListener() {
         Map<BlackjackAction, Integer> layout = currentPlayerActionLayout();
         for (Map.Entry<BlackjackAction, Integer> entry : layout.entrySet()) {
             view.getInventory().setItem(entry.getValue(), buildActionItem(entry.getKey(), viewer));
+            shownActions.add(entry.getKey());
         }
         if (layout.isEmpty()) {
             // No actionable decision right now (dealing, an action mid-flight,
@@ -4467,6 +4498,7 @@ private void registerListener() {
      * {@link #repaintActionsForCurrentPlayer()} for that.
      */
     private void beginActionableDecision() {
+        actionRowHand = null;
         repaintActionsForCurrentPlayer();
         if (currentPlayerHasActionableTurn()) {
             startActionGuidance(currentPlayerId);
@@ -4531,6 +4563,7 @@ private void registerListener() {
         }
         for (Map.Entry<BlackjackAction, Integer> entry : layout.entrySet()) {
             applyActionGuidanceStep(playerId, entry.getKey(), entry.getValue(), glowPhase);
+            shownActions.add(entry.getKey());
         }
         Bukkit.getScheduler().runTaskLater(plugin, () -> runActionGuidancePhase(playerId, myGeneration, !glowPhase), BlackjackTiming.ACTION_GUIDANCE_STEP_TICKS);
     }
@@ -5073,6 +5106,10 @@ private void handlePlayerAction(Player player, int slot) {
             return;
         }
 
+        if (BlackjackSlotLayout.isActionRowSlot(slot) && actionRowIgnored.contains(playerId)) {
+            return; // meant for the insurance prompt that was here a moment ago
+        }
+
         // Check if the player's turn is still active
         if (!playerTurnActive.getOrDefault(playerId, false)) {
             switch(plugin.getPreferences(player.getUniqueId()).getMessageSetting()){
@@ -5096,10 +5133,11 @@ private void handlePlayerAction(Player player, int slot) {
             repaintActionsForCurrentPlayer();
             return;
         }
-        List<BlackjackAction> actions = availableActionsForHand(player, activeHand);
-        BlackjackAction action = BlackjackActionLayout.actionAt(actions, slot);
+        BlackjackAction action = BlackjackActionLayout.actionAt(actionLayoutForDecision(player, activeHand), slot);
 
-        if (action == null) {
+        // An action that became possible since the last repaint (the player's
+        // balance just rose) has no button yet, so a click there cannot mean it.
+        if (action == null || !shownActions.contains(action)) {
             switch(plugin.getPreferences(player.getUniqueId()).getMessageSetting()){
                 case STANDARD:{
                     player.sendMessage(text(player, "blackjack.invalid-action-spaced"));
@@ -7838,6 +7876,19 @@ private void resolveInsuranceTimeouts(long myGeneration) {
     finishInsurancePhase(myGeneration);
 }
 
+/**
+ * Insurance's No/Yes sit on the slots Hit/Stand/Double Down use, and the
+ * first turn can begin in the same tick insurance ends. A double click on
+ * Yes, or a click that arrives just as the countdown runs out, must not be
+ * taken as a Double Down.
+ */
+private void ignoreActionRowBriefly(Set<UUID> players) {
+    Set<UUID> ignored = Set.copyOf(players);
+    actionRowIgnored.addAll(ignored);
+    Bukkit.getScheduler().runTaskLater(plugin, () -> actionRowIgnored.removeAll(ignored),
+        BlackjackTiming.INSURANCE_CLICK_SETTLE_TICKS);
+}
+
 private void finishInsurancePhase(long myGeneration) {
     if (roundGeneration != myGeneration || !insurancePhaseActive) {
         return;
@@ -7846,6 +7897,7 @@ private void finishInsurancePhase(long myGeneration) {
     for (UUID playerId : insuranceEligiblePlayers) {
         clearInsurancePromptForPlayer(playerId); // idempotent safety net
     }
+    ignoreActionRowBriefly(insuranceEligiblePlayers);
     performDealerPeekThenProceed(myGeneration);
 }
 

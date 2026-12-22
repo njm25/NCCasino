@@ -163,6 +163,8 @@ public final class BlackjackTiming {
     public static final long RETURN_TO_DECK_START_PAUSE_TICKS = 14L;
     /** How long the whole currently-available action-item set stays glowing (or plain) per phase before flipping to the other. */
     public static final long ACTION_GUIDANCE_STEP_TICKS = 20L;
+    /** How long action-row clicks are ignored after the insurance prompt leaves those same slots. */
+    public static final long INSURANCE_CLICK_SETTLE_TICKS = 10L;
     /** Delay between successive steps of the split slide-out/park/reactivate sequence -- wide enough for C's/D's own deck-flight to comfortably land in sync (see BlackjackInventory#runSplitAnimation). */
     public static final long SPLIT_ANIMATION_STEP_TICKS = 18L;
     /**

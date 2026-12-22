@@ -26,6 +26,14 @@ public final class BlackjackActionLayout {
         BlackjackAction.SPLIT, BlackjackSlotLayout.ACTION_SPLIT_SLOT
     );
 
+    /** Hit and Stand centered; Double Down and Split take the outer slots so they never displace either. */
+    private static final Map<BlackjackAction, Integer> CENTERED_SLOTS = Map.of(
+        BlackjackAction.HIT, BlackjackSlotLayout.ACTION_STAND_SLOT,
+        BlackjackAction.STAND, BlackjackSlotLayout.ACTION_DOUBLE_SLOT,
+        BlackjackAction.DOUBLE_DOWN, BlackjackSlotLayout.ACTION_SPLIT_SLOT,
+        BlackjackAction.SPLIT, BlackjackSlotLayout.ACTION_HIT_SLOT
+    );
+
     private BlackjackActionLayout() {
     }
 
@@ -133,16 +141,31 @@ public final class BlackjackActionLayout {
      * 4-slot row instead of hugging its left edge.
      */
     public static Map<BlackjackAction, Integer> layout(List<BlackjackAction> availableActionsInOrder) {
+        return layout(availableActionsInOrder, isCenteredPair(availableActionsInOrder));
+    }
+
+    /** Whether these are exactly Hit and Stand, the pair {@link #layout(List)} centers. */
+    public static boolean isCenteredPair(List<BlackjackAction> availableActionsInOrder) {
+        return availableActionsInOrder.size() == 2
+            && availableActionsInOrder.contains(BlackjackAction.HIT)
+            && availableActionsInOrder.contains(BlackjackAction.STAND);
+    }
+
+    /**
+     * The layout for one decision whose shape is already settled. The
+     * actions on offer can change while a player is deciding (their balance
+     * rises or falls), but no slot may ever change from one action to
+     * another under the cursor: a click on Stand must never become a Double
+     * Down. So a decision that opened with the centered pair keeps Hit and
+     * Stand where they are, and Double Down or Split appear in the two
+     * slots that were empty; a decision that opened with the ordinary row
+     * never re-centers.
+     */
+    public static Map<BlackjackAction, Integer> layout(List<BlackjackAction> availableActionsInOrder, boolean centered) {
+        Map<BlackjackAction, Integer> slots = centered ? CENTERED_SLOTS : FIXED_SLOTS;
         Map<BlackjackAction, Integer> result = new LinkedHashMap<>();
-        if (availableActionsInOrder.size() == 2
-                && availableActionsInOrder.contains(BlackjackAction.HIT)
-                && availableActionsInOrder.contains(BlackjackAction.STAND)) {
-            result.put(BlackjackAction.HIT, BlackjackSlotLayout.ACTION_STAND_SLOT);
-            result.put(BlackjackAction.STAND, BlackjackSlotLayout.ACTION_DOUBLE_SLOT);
-            return result;
-        }
         for (BlackjackAction action : availableActionsInOrder) {
-            Integer slot = FIXED_SLOTS.get(action);
+            Integer slot = slots.get(action);
             if (slot != null) {
                 result.put(action, slot);
             }
@@ -152,7 +175,11 @@ public final class BlackjackActionLayout {
 
     /** Resolves which action (if any) is bound to {@code slot} for the given available actions. */
     public static BlackjackAction actionAt(List<BlackjackAction> availableActionsInOrder, int slot) {
-        Map<BlackjackAction, Integer> layout = layout(availableActionsInOrder);
+        return actionAt(layout(availableActionsInOrder), slot);
+    }
+
+    /** Resolves which action (if any) {@code layout} puts at {@code slot}. */
+    public static BlackjackAction actionAt(Map<BlackjackAction, Integer> layout, int slot) {
         for (Map.Entry<BlackjackAction, Integer> entry : layout.entrySet()) {
             if (entry.getValue() == slot) {
                 return entry.getKey();
