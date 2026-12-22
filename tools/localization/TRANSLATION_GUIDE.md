@@ -953,7 +953,7 @@ Eighth continuation for later locales (same concept rows; split so neither table
 | Baccarat banker/bank side | Банкир (Уенчы / Банкир) | Банкир (Уйынсы / Банкир) | Банкир (Оюнчу / Банкир) | Банкир (Вӑйӑҫӑ / Банкир) | Bankier (Plejer / Bankier) | Bancair (Cluicheadair / Bancair) | Bankyer (Gwarier / Bankyer) | Bankour (C'hoarier / Bankour) |
 | bet / wager amount | ставка | ставка | коюм | ставка | imħatra | geall | gweystel | klaoustre |
 | all in | Барысын кую | Барыһын ҡуйыу | Баарын коюу | Пӗтӗмпех хурасси | All-in | Cuir na h-uile | Gorra oll | Lakaat pep tra |
-| rebet (repeat previous wager) | Ставканы кабатлау | Ставканы ҡабатлау | Коюмду кайталоо | Ставкӑна тепӗр хут хурасси | Ripetizzjoni tal-Imħatra | Ath-gheall | Arta-gweystla | Adklaoustrañ |
+| rebet (repeat previous wager) | Ставканы кабатлау | Ставканы ҡабатлау | Коюмду кайталоо | Ставкӑна тепӗр хут хурасси | Ripetizzjoni tal-Imħatra | Ath-gheall | Arta-gweystla | Adklaoustreañ |
 | chip denomination/value | фишка кыйммәте | фишка ҡиммәте | фишканын наркы | фишка хакӗ | valur taċ-ċippa | luach an tòcain | talvos an chyp | talvoud ar jeton |
 | win streak / chain (PvE) | җиңүләр сериясе (сериядәге иң күп раунд саны) | серия (сериялағы иң күп раунд һаны) | серия (сериядагы эң көп раунд саны) | сери | serje ta' rebħ | sreath bhuannachdan | kevres gwayn | heuliad gounidoù |
 | cash out / payout | Отышны алу / түләү | Отошто алыу / түләү | Утушту алуу / төлөм | Укҫана илесси / тӳлев | Iġbor ir-Rebħ / ħlas | Tog na buannachdan / pàigheadh | Kemmeres an gwaynyans / tal | Tennañ ar gounidoù / paeamant |
