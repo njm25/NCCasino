@@ -1051,11 +1051,11 @@ public class MinesTable extends DealerInventory implements TerminableSession {
             budgetCommitment = null;
             return;
         }
-        org.nc.nccasino.budget.Settlement result =
-            budget.settle(internalName, budgetCommitment, payout);
-        if (result.status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
-            budgetCommitment = null;
-        }
+        // A result that could not be saved is kept and retried by the budget
+        // service. This bet is over either way: holding on to it would make
+        // every later bet here an increase of a closed reservation, refused.
+        budget.settle(internalName, budgetCommitment, payout);
+        budgetCommitment = null;
     }
 
     /** At least one tile stays safe, so placing mines always ends. */
@@ -1437,7 +1437,7 @@ public class MinesTable extends DealerInventory implements TerminableSession {
                             "amount",
                             plugin.formatWagerDisplay(currencyMode, currencyName, winnings),
                             "profit",
-                            (int) Math.abs(winnings - totalBet)
+                            (long) Math.abs(winnings - totalBet)
                         ));
 						break;     
 					}
@@ -1458,7 +1458,7 @@ public class MinesTable extends DealerInventory implements TerminableSession {
     }
     
     private double applyProbabilisticRounding(double value,Player  player) {
-        return MoneyHelper.probabilisticItemAmount(
+        return MoneyHelper.probabilisticItemUnits(
             value, java.util.concurrent.ThreadLocalRandom.current().nextDouble());
     }
     
@@ -1558,7 +1558,7 @@ public class MinesTable extends DealerInventory implements TerminableSession {
                             "amount",
                             plugin.formatWagerDisplay(currencyMode, currencyName, winnings),
                             "profit",
-                            (int) Math.abs(winnings - totalBet)
+                            (long) Math.abs(winnings - totalBet)
                         ));
 						break;     
 					}
@@ -1850,7 +1850,7 @@ public class MinesTable extends DealerInventory implements TerminableSession {
      * @return the full accounting -- inventory, dropped, banked and any
      *     genuinely unsettled remainder the caller still owes
      */
-    private ItemDeliveryOutcome deliverCurrencyItems(Player recipient, int amount) {
+    private ItemDeliveryOutcome deliverCurrencyItems(Player recipient, long amount) {
         if (amount <= 0) {
             return ItemDeliveryOutcome.nothing();
         }
@@ -1906,11 +1906,11 @@ public class MinesTable extends DealerInventory implements TerminableSession {
 			return;
 		}
 
-        int totalAmount = (int) Math.floor(amount);
+        long totalAmount = MoneyHelper.wholeItemUnits(amount);
 
         ItemDeliveryOutcome delivery = deliverCurrencyItems(player, totalAmount);
         // Dropped and banked are reported apart: "dropping" a banked amount was wrong.
-        int totalDropped = (int) Math.min(Integer.MAX_VALUE, delivery.dropped());
+        long totalDropped = delivery.dropped();
         if (delivery.banked() > 0 && plugin.getPreferences(player.getUniqueId()).getMessageSetting() != org.nc.nccasino.helpers.Preferences.MessageSetting.NONE) {
             player.sendMessage(text("payout.bank-reminder", "amount",
                 plugin.formatWagerDisplay(currencyMode, currencyName, delivery.banked())));

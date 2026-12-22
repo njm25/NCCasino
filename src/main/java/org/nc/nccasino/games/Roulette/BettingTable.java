@@ -1209,11 +1209,11 @@ private boolean isValidSlotPage2(int slot) {
             budgetCommitment = null;
             return;
         }
-        org.nc.nccasino.budget.Settlement result =
-            budget.settle(internalName, budgetCommitment, payout);
-        if (result.status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
-            budgetCommitment = null;
-        }
+        // A result that could not be saved is kept and retried by the budget
+        // service. This bet is over either way: holding on to it would make
+        // every later bet here an increase of a closed reservation, refused.
+        budget.settle(internalName, budgetCommitment, payout);
+        budgetCommitment = null;
     }
 
     /** Returns the stake and releases the portfolio reservation for a cancelled table. */
@@ -1223,11 +1223,11 @@ private boolean isValidSlotPage2(int slot) {
             budgetCommitment = null;
             return;
         }
-        org.nc.nccasino.budget.Settlement result =
-            budget.refund(internalName, budgetCommitment, stake);
-        if (result.status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
-            budgetCommitment = null;
-        }
+        // A result that could not be saved is kept and retried by the budget
+        // service. This bet is over either way: holding on to it would make
+        // every later bet here an increase of a closed reservation, refused.
+        budget.refund(internalName, budgetCommitment, stake);
+        budgetCommitment = null;
     }
 
     /**

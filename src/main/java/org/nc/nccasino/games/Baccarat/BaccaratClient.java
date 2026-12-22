@@ -981,11 +981,11 @@ public class BaccaratClient extends Client implements TerminableSession {
             budgetCommitment = null;
             return;
         }
-        org.nc.nccasino.budget.Settlement result =
-            budget.settle(internalName, budgetCommitment, payout);
-        if (result.status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
-            budgetCommitment = null;
-        }
+        // A result that could not be saved is kept and retried by the budget
+        // service. This bet is over either way: holding on to it would make
+        // every later bet here an increase of a closed reservation, refused.
+        budget.settle(internalName, budgetCommitment, payout);
+        budgetCommitment = null;
     }
 
     /** Returns the stake and releases the portfolio reservation for a cancelled hand. */
@@ -995,11 +995,11 @@ public class BaccaratClient extends Client implements TerminableSession {
             budgetCommitment = null;
             return;
         }
-        org.nc.nccasino.budget.Settlement result =
-            budget.refund(internalName, budgetCommitment, stake);
-        if (result.status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
-            budgetCommitment = null;
-        }
+        // A result that could not be saved is kept and retried by the budget
+        // service. This bet is over either way: holding on to it would make
+        // every later bet here an increase of a closed reservation, refused.
+        budget.refund(internalName, budgetCommitment, stake);
+        budgetCommitment = null;
     }
 
     private void updateBetDisplay(BetOption betType, double totalBet) {
@@ -1037,6 +1037,12 @@ public class BaccaratClient extends Client implements TerminableSession {
 
     public void reapplyPreviousBets() {
         if (!rebetEnabled) return;
+        if (!seatMap.containsValue(player.getUniqueId())) {
+            // Stood up after the last hand: nobody is at this seat to rebet for.
+            rebetEnabled = false;
+            previousBets.clear();
+            return;
+        }
 
         double totalRequired = previousBets.stream()
             .mapToDouble(bet -> bet.amount)
@@ -1113,11 +1119,7 @@ public class BaccaratClient extends Client implements TerminableSession {
                 refundCurrency(player, (int) bet.amount);
             }
             if (budget != null && budgetCommitment != null) {
-                org.nc.nccasino.budget.Settlement result = budget.refund(
-                    internalName, budgetCommitment, BaccaratLiability.totalStake(hypothetical));
-                if (result.status() != org.nc.nccasino.budget.Settlement.Status.FAILED) {
-                    budgetCommitment = null;
-                }
+                refundPortfolio(BaccaratLiability.totalStake(hypothetical));
             }
             return;
         }
