@@ -63,6 +63,28 @@ public final class MoneyHelper {
 		return units;
 	}
 
+	/**
+	 * The most items one payout can hand over: the largest count a
+	 * {@code double} holds exactly, and the same limit Slots admits bets to.
+	 */
+	public static final long MAX_ITEM_UNITS = 9_007_199_254_740_992L;
+
+	/** Whole items in {@code amount}, rounded down, from 0 to {@link #MAX_ITEM_UNITS}. */
+	public static long wholeItemUnits(double amount) {
+		if (Double.isNaN(amount) || amount <= 0.0D) {
+			return 0L;
+		}
+		return (long) Math.min((double) MAX_ITEM_UNITS, Math.floor(amount));
+	}
+
+	/** {@link #probabilisticItemAmount} for payouts that can pass {@link Integer#MAX_VALUE} items. */
+	public static long probabilisticItemUnits(double amount, double roll) {
+		if (Double.isFinite(amount) && amount >= Integer.MAX_VALUE) {
+			return wholeItemUnits(amount);
+		}
+		return probabilisticItemAmount(amount, roll);
+	}
+
 	public static int probabilisticItemAmount(double amount, double roll) {
 		if (!Double.isFinite(amount) || amount <= 0.0D) {
 			return 0;

@@ -157,7 +157,7 @@ public final class PayoutMessages {
         if (payout.currencyMode() == CurrencyMode.VAULT) {
             return "$" + MoneyHelper.roundDisplay(MoneyHelper.bd(payout.amount())).toPlainString();
         }
-        int whole = (int) payout.amount();
+        long whole = (long) payout.amount();
         String name = payout.currencyName() != null && !payout.currencyName().isBlank()
             ? payout.currencyName().toLowerCase(java.util.Locale.ROOT)
             : "currency";

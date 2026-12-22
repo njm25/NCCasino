@@ -534,6 +534,11 @@ public abstract class Client extends DealerInventory {
 			}
 		}
 
+		if (amount > Integer.MAX_VALUE && currencyMode == CurrencyMode.STANDARD) {
+			// More than one int can count: hand it to the bank-backed delivery whole.
+			reportOverflow(player, dropExcessItems(player, MoneyHelper.wholeItemUnits(amount), currencyMaterial));
+			return;
+		}
 		int toGive = (int) amount;
 		if (toGive <= 0) {
 			return;
@@ -617,7 +622,7 @@ public abstract class Client extends DealerInventory {
 		}
     }
     
-    private ItemDeliveryOutcome dropExcessItems(Player player, int amount, Material currencyMaterial) {
+    private ItemDeliveryOutcome dropExcessItems(Player player, long amount, Material currencyMaterial) {
         if (amount <= 0 || currencyMaterial == null) {
             return null;
         }

@@ -41,4 +41,15 @@ class MoneyHelperTest {
         assertEquals(Integer.MAX_VALUE,
             MoneyHelper.probabilisticItemAmount(Double.MAX_VALUE, 0.5));
     }
+
+    @Test
+    void itemUnitsKeepAmountsAnIntCannotHold() {
+        assertEquals(6L, MoneyHelper.probabilisticItemUnits(5.625, 0.624));
+        assertEquals(5L, MoneyHelper.probabilisticItemUnits(5.625, 0.625));
+        assertEquals(2_574_148_500L, MoneyHelper.probabilisticItemUnits(2_574_148_500.0, 0.5));
+        assertEquals(MoneyHelper.MAX_ITEM_UNITS, MoneyHelper.probabilisticItemUnits(1e300, 0.5));
+        assertEquals(0L, MoneyHelper.probabilisticItemUnits(Double.POSITIVE_INFINITY, 0.5));
+        assertEquals(0L, MoneyHelper.wholeItemUnits(Double.NaN));
+        assertEquals(3L, MoneyHelper.wholeItemUnits(3.9));
+    }
 }

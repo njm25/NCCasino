@@ -1126,7 +1126,7 @@ public final class Nccasino extends JavaPlugin implements Listener {
         if (mode == CurrencyMode.VAULT) {
             return "$" + MoneyHelper.roundDisplay(MoneyHelper.bd(amount)).toPlainString();
         }
-        int n = (int) amount;
+        long n = (long) amount;
         String name = currencyName != null ? currencyName.toLowerCase(java.util.Locale.ROOT) : "emerald";
         return n + " " + name + (n != 1 ? "s" : "");
     }
