@@ -104,6 +104,7 @@ public abstract class Menu extends DealerInventory {
 
         // Mob selection menu
         PAGE_TOGGLE,
+        PAGE_BACK,
         VARIANT,
         AGE_TOGGLE,
         DELETE,

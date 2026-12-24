@@ -12,6 +12,7 @@ import org.bukkit.event.HandlerList;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.nc.nccasino.helpers.CopperGolemState;
+import org.nc.nccasino.helpers.CubeMobs;
 import org.nc.nccasino.helpers.VariantNames;
 import org.nc.nccasino.Nccasino;
 import org.nc.nccasino.entities.Menu;
@@ -768,8 +769,8 @@ public class MobSettingsMenu extends Menu {
         if (isAgeable(mob)) {
             org.bukkit.entity.Ageable ageable = (org.bukkit.entity.Ageable) mob;
             lore.add(text("mob-settings.age-lore", "value", text(ageable.isAdult() ? "mob-settings.adult" : "mob-settings.baby")));
-        } else if (mob instanceof Slime slime) {
-            lore.add(text("mob-settings.size-lore", "value", slime.getSize()));
+        } else if (CubeMobs.isCube(mob)) {
+            lore.add(text("mob-settings.size-lore", "value", CubeMobs.size(mob)));
         }
 
         // Add variant info

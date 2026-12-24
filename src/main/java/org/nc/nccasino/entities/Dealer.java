@@ -4,7 +4,6 @@ import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.configuration.file.FileConfiguration;
-import org.bukkit.entity.Breedable;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LivingEntity;
@@ -374,8 +373,9 @@ public class Dealer {
     }
 
     public static void lockAge(Entity entity) {
-        if (entity instanceof Breedable breedable) {
-            breedable.setAgeLock(true);
+        // Not only Breedable: the sulfur cube (26.2) grows up but can't be bred.
+        if (entity instanceof org.bukkit.entity.Ageable ageable) {
+            ageable.setAgeLock(true);
         }
     }
 

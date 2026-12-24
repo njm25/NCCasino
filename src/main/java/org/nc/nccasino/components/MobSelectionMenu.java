@@ -49,6 +49,7 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.nc.nccasino.helpers.CopperGolemState;
+import org.nc.nccasino.helpers.PageButtons;
 import org.nc.nccasino.helpers.DealerSettingsSnapshot;
 import org.nc.nccasino.helpers.MenuIcons;
 import org.nc.nccasino.helpers.VariantNames;
@@ -296,10 +297,15 @@ public class MobSelectionMenu extends Menu {
         addItemAndLore(Material.MAGENTA_GLAZED_TERRACOTTA, 1, text("common.return-to", "menu", returnMessage), slotMapping.get(SlotOption.RETURN));
 
         // Single Slot Pagination Button (Switches Between Next & Previous)
-        if (currentPage > 1) {
-            addItemAndLore(Material.ARROW, 1, text("common.previous-page"), slotMapping.get(SlotOption.PAGE_TOGGLE));
-        } else if (currentPage < (int) Math.ceil(spawnEggList.size() / (double) PAGE_SIZE)) {
+        if (PageButtons.hasNext(currentPage, PAGE_SIZE, spawnEggList.size())) {
             addItemAndLore(Material.ARROW, 1, text("common.next-page"), slotMapping.get(SlotOption.PAGE_TOGGLE));
+        } else if (currentPage > 1) {
+            addItemAndLore(Material.ARROW, 1, text("common.previous-page"), slotMapping.get(SlotOption.PAGE_TOGGLE));
+        }
+        slotMapping.remove(SlotOption.PAGE_BACK);
+        if (PageButtons.needsBack(currentPage, PAGE_SIZE, spawnEggList.size())) {
+            slotMapping.put(SlotOption.PAGE_BACK, 48);
+            addItemAndLore(Material.ARROW, 1, text("common.previous-page"), 48);
         }
  
         if(isComplicatedVariant(dealer)||hasSingleVariant(dealer)){
@@ -319,11 +325,12 @@ public class MobSelectionMenu extends Menu {
     protected void handleCustomClick(SlotOption option, Player player, InventoryClickEvent event) {
         switch (option) {
             case PAGE_TOGGLE:
-                if (currentPage > 1) {
-                    currentPage--;
-                } else if (currentPage < (int) Math.ceil(spawnEggList.size() / (double) PAGE_SIZE)) {
-                    currentPage++;
-                }
+                currentPage = PageButtons.mainTarget(currentPage, PAGE_SIZE, spawnEggList.size());
+                initializeMenu();
+                playDefaultSound(player);
+                return;
+            case PAGE_BACK:
+                currentPage = Math.max(1, currentPage - 1);
                 initializeMenu();
                 playDefaultSound(player);
                 return;

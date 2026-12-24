@@ -12,6 +12,8 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.nc.nccasino.helpers.CopperGolemState;
+import org.nc.nccasino.helpers.CubeMobs;
+import org.nc.nccasino.helpers.PageButtons;
 import org.nc.nccasino.helpers.MenuIcons;
 import org.nc.nccasino.helpers.VariantNames;
 import org.nc.nccasino.Nccasino;
@@ -202,7 +204,7 @@ public class JockeyOptionsMenu extends Menu {
         slotMapping.put(SlotOption.RETURN, 45);
         slotMapping.put(SlotOption.PAGE_TOGGLE, 50);
         
-        if (isAgeable(jockey.getMob()) || jockey.getMob() instanceof Slime || jockey.getMob() instanceof MagmaCube) {
+        if (isAgeable(jockey.getMob()) || CubeMobs.isCube(jockey.getMob())) {
             slotMapping.put(SlotOption.AGE_TOGGLE, 52);
         }
         
@@ -238,14 +240,19 @@ public class JockeyOptionsMenu extends Menu {
         addItemAndLore(Material.BARRIER, 1, text("jockey-options.delete"), slotMapping.get(SlotOption.DELETE), text("jockey-options.delete-lore"));
 
         // Page toggle button
-        if (currentPage > 1) {
-            addItemAndLore(Material.ARROW, 1, text("common.previous-page"), slotMapping.get(SlotOption.PAGE_TOGGLE));
-        } else if ((startIndex + PAGE_SIZE) < spawnEggList.size()) {
+        if (PageButtons.hasNext(currentPage, PAGE_SIZE, spawnEggList.size())) {
             addItemAndLore(Material.ARROW, 1, text("common.next-page"), slotMapping.get(SlotOption.PAGE_TOGGLE));
+        } else if (currentPage > 1) {
+            addItemAndLore(Material.ARROW, 1, text("common.previous-page"), slotMapping.get(SlotOption.PAGE_TOGGLE));
+        }
+        slotMapping.remove(SlotOption.PAGE_BACK);
+        if (PageButtons.needsBack(currentPage, PAGE_SIZE, spawnEggList.size())) {
+            slotMapping.put(SlotOption.PAGE_BACK, 49);
+            addItemAndLore(Material.ARROW, 1, text("common.previous-page"), 49);
         }
 
         // Add age toggle if applicable
-        if (isAgeable(jockey.getMob()) || jockey.getMob() instanceof Slime || jockey.getMob() instanceof MagmaCube) {
+        if (isAgeable(jockey.getMob()) || CubeMobs.isCube(jockey.getMob())) {
             updateAgeButton();
         }
 
@@ -263,11 +270,12 @@ public class JockeyOptionsMenu extends Menu {
         if (option != null) {
         switch (option) {
                 case PAGE_TOGGLE:
-                    if (currentPage > 1) {
-                        currentPage--;
-                    } else if (currentPage < (int) Math.ceil(spawnEggList.size() / (double) PAGE_SIZE)) {
-                        currentPage++;
-                    }
+                    currentPage = PageButtons.mainTarget(currentPage, PAGE_SIZE, spawnEggList.size());
+                    initializeMenu();
+                    playDefaultSound(player);
+                    return;
+                case PAGE_BACK:
+                    currentPage = Math.max(1, currentPage - 1);
                     initializeMenu();
                     playDefaultSound(player);
                     return;
@@ -495,14 +503,14 @@ public class JockeyOptionsMenu extends Menu {
                 ));
                 default -> {}
             }
-        } else if (mob instanceof Slime slime) {
-            int currentSize = slime.getSize();
+        } else if (CubeMobs.isCube(mob)) {
+            int currentSize = CubeMobs.size(mob);
             int newSize = currentSize == 4 ? 1 : currentSize + 1;
-            slime.setSize(newSize);
+            CubeMobs.setSize(mob, newSize);
             switch (plugin.getPreferences(player.getUniqueId()).getMessageSetting()) {
                 case VERBOSE -> player.sendMessage(text(
                     "jockey-options.size-set",
-                    "mob", formatEntityName(slime.getType().toString()),
+                    "mob", formatEntityName(mob.getType().toString()),
                     "size", newSize
                 ));
                 default -> {}
@@ -602,7 +610,7 @@ public class JockeyOptionsMenu extends Menu {
                 slot,
                 currentState
             );
-        } else if (mob instanceof Slime || mob instanceof MagmaCube) {
+        } else if (CubeMobs.isCube(mob)) {
             addItemAndLore(
                 Material.SLIME_BALL,
                 1,
@@ -645,8 +653,8 @@ public class JockeyOptionsMenu extends Menu {
     private String getCurrentSizeOrAge(Mob mob) {
         if (mob instanceof Ageable ageable) {
             return text("jockey-options.current", "value", text(ageable.isAdult() ? "mob-settings.adult" : "mob-settings.baby"));
-        } else if (mob instanceof Slime slime) {
-            return text("jockey-options.current-size", "value", slime.getSize());
+        } else if (CubeMobs.isCube(mob)) {
+            return text("jockey-options.current-size", "value", CubeMobs.size(mob));
                 }
         return "";
     }

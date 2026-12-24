@@ -13,6 +13,7 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.nc.nccasino.Nccasino;
+import org.nc.nccasino.helpers.PageButtons;
 import org.nc.nccasino.entities.Dealer;
 import org.nc.nccasino.entities.Menu;
 import org.nc.nccasino.entities.JockeyManager;
@@ -37,7 +38,6 @@ public class JockeyMobMenu extends Menu {
     private static final List<Material> spawnEggList = new ArrayList<>();
 
     private final Consumer<Player> returnCallback;
-    private int totalPages;
     private Map<Integer, EntityType> slotToEntityType = new HashMap<>();
 
     static {
@@ -100,9 +100,6 @@ public class JockeyMobMenu extends Menu {
         slotMapping.put(SlotOption.PAGE_TOGGLE, 49);
         jockeyMobInventories.put(this.ownerId, this);
         
-        // Calculate total pages
-        totalPages = (int) Math.ceil(spawnEggList.size() / (double) PAGE_SIZE);
-        
         initializeMenu();
     }
 
@@ -128,10 +125,15 @@ public class JockeyMobMenu extends Menu {
         addItemAndLore(Material.MAGENTA_GLAZED_TERRACOTTA, 1, text("common.return-to", "menu", returnName), slotMapping.get(SlotOption.RETURN));
 
         // Page toggle button
-        if (currentPage > 1) {
-            addItemAndLore(Material.ARROW, 1, text("common.previous-page"), slotMapping.get(SlotOption.PAGE_TOGGLE));
-        } else if ((startIndex + PAGE_SIZE) < spawnEggList.size()) {
+        if (PageButtons.hasNext(currentPage, PAGE_SIZE, spawnEggList.size())) {
             addItemAndLore(Material.ARROW, 1, text("common.next-page"), slotMapping.get(SlotOption.PAGE_TOGGLE));
+        } else if (currentPage > 1) {
+            addItemAndLore(Material.ARROW, 1, text("common.previous-page"), slotMapping.get(SlotOption.PAGE_TOGGLE));
+        }
+        slotMapping.remove(SlotOption.PAGE_BACK);
+        if (PageButtons.needsBack(currentPage, PAGE_SIZE, spawnEggList.size())) {
+            slotMapping.put(SlotOption.PAGE_BACK, 48);
+            addItemAndLore(Material.ARROW, 1, text("common.previous-page"), 48);
         }
     }
 
@@ -144,11 +146,12 @@ public class JockeyMobMenu extends Menu {
         if (option != null) {
             switch (option) {
                 case PAGE_TOGGLE:
-                    if (currentPage > 1) {
-                        currentPage--;
-                    } else if (currentPage < totalPages) {
-                        currentPage++;
-                    }
+                    currentPage = PageButtons.mainTarget(currentPage, PAGE_SIZE, spawnEggList.size());
+                    initializeMenu();
+                    playDefaultSound(player);
+                    return;
+                case PAGE_BACK:
+                    currentPage = Math.max(1, currentPage - 1);
                     initializeMenu();
                     playDefaultSound(player);
                     return;
@@ -399,11 +402,11 @@ public class JockeyMobMenu extends Menu {
     protected void handleCustomClick(SlotOption option, Player player, InventoryClickEvent event) {
         switch (option) {
             case PAGE_TOGGLE:
-                if (currentPage > 1) {
-                    currentPage--;
-                } else if ((currentPage * PAGE_SIZE) < spawnEggList.size()) {
-                    currentPage++;
-                }
+                currentPage = PageButtons.mainTarget(currentPage, PAGE_SIZE, spawnEggList.size());
+                initializeMenu();
+                break;
+            case PAGE_BACK:
+                currentPage = Math.max(1, currentPage - 1);
                 initializeMenu();
                 break;
             default:
