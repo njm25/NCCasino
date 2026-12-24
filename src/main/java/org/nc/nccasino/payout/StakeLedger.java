@@ -371,7 +371,7 @@ public final class StakeLedger {
             }
         }
         if (gap.abs().compareTo(EPSILON) > 0) {
-            Event event = new Event(Type.ADJUST, account.seq, new Pot(dealer, "", CurrencyMode.STANDARD, "", ""),
+            Event event = new Event(Type.ADJUST, account.seq, correction(dealer, pot(dealer).mode()),
                 gap, BigDecimal.ZERO, true, false);
             append(line(playerId, event, null));
             account.events.add(event);
@@ -685,6 +685,8 @@ public final class StakeLedger {
         }
 
         // 2. Vault stakes live only in the journal.
+        // Corrections of Vault rounds: they hold whatever the player file says.
+        Map<String, BigDecimal> vaultOff = new HashMap<>();
         BigDecimal back = alreadyBack(player, account);
         boolean unsure = back != null && back.signum() > 0;
         Set<Pot> doubtful = new HashSet<>();
@@ -709,6 +711,7 @@ public final class StakeLedger {
                 if (part.compareTo(EPSILON) > 0) {
                     // The player still has the money this dealer won: the dealer does not keep it as well.
                     playerBooked.merge(gain.getKey(), part.negate(), BigDecimal::add);
+                    vaultOff.merge(gain.getKey(), part.negate(), BigDecimal::add);
                     doubt(player, gain.getKey(), part, "the balance is that much higher than after the bet, so the loss may not have been saved",
                         "loss");
                     back = back.subtract(part);
@@ -741,7 +744,11 @@ public final class StakeLedger {
                 decided = true;
             }
             if (decided) {
-                playerBooked.merge(pot.dealer(), gap.abs().compareTo(EPSILON) > 0 ? gap : BigDecimal.ZERO, BigDecimal::add);
+                BigDecimal booked = gap.abs().compareTo(EPSILON) > 0 ? gap : BigDecimal.ZERO;
+                playerBooked.merge(pot.dealer(), booked, BigDecimal::add);
+                if (!pot.items()) {
+                    vaultOff.merge(pot.dealer(), booked, BigDecimal::add);
+                }
                 if (result.signum() > 0) {
                     redone.add(pot);
                 }
@@ -776,11 +783,14 @@ public final class StakeLedger {
         for (String dealer : dealers) {
             BigDecimal target = playerBooked.getOrDefault(dealer, BigDecimal.ZERO);
             BigDecimal off = target.subtract(playerTotal.getOrDefault(dealer, BigDecimal.ZERO));
-            if (off.abs().compareTo(EPSILON) > 0) {
-                Event event = new Event(Type.ADJUST, ++next, new Pot(dealer, "", CurrencyMode.STANDARD, "", ""),
-                    off, BigDecimal.ZERO, true, false);
-                written.add(event);
-                append(batch, line(playerId, event, null));
+            BigDecimal vaultPart = vaultOff.getOrDefault(dealer, BigDecimal.ZERO);
+            for (CurrencyMode mode : List.of(CurrencyMode.VAULT, CurrencyMode.STANDARD)) {
+                BigDecimal part = mode == CurrencyMode.VAULT ? vaultPart : off.subtract(vaultPart);
+                if (part.abs().compareTo(EPSILON) > 0) {
+                    Event event = new Event(Type.ADJUST, ++next, correction(dealer, mode), part, BigDecimal.ZERO, true, false);
+                    written.add(event);
+                    append(batch, line(playerId, event, null));
+                }
             }
             BigDecimal gap = account.dealerBooked.getOrDefault(dealer, BigDecimal.ZERO).subtract(target);
             if (account.dealerBooked.containsKey(dealer) && gap.abs().compareTo(EPSILON) > 0) {
@@ -790,6 +800,7 @@ public final class StakeLedger {
         account.seq = next;
         BigDecimal balance = account.vaultBalance == null ? null : balance(player);
         if (balance != null) {
+            reportUnsavedPayout(player, account, account.vaultBalance.subtract(balance));
             append(batch, join("V", playerId, balance));
             append(batch, join("Q", playerId, next));
             account.vaultBalance = balance;
@@ -902,12 +913,35 @@ public final class StakeLedger {
         return held;
     }
 
-    /** What each limited dealer won from this player in the Vault rounds the economy may have forgotten. */
+    /** The balance is {@code missing} lower than after the last payout: the economy may have lost it. Logged, never repeated. */
+    private void reportUnsavedPayout(Player player, Account account, BigDecimal missing) {
+        for (int i = account.events.size() - 1; i >= 0; i--) {
+            Event event = account.events.get(i);
+            if (event.type == Type.CLOSE && !event.pot.items() && !event.recovery && event.payout.signum() > 0
+                    && event.seq > account.vaultSaved) {
+                BigDecimal part = missing.min(event.payout);
+                if (part.compareTo(EPSILON) > 0) {
+                    log(Level.WARNING, "A Vault payout of " + part.toPlainString() + " to " + player.getName() + " (" + player.getUniqueId()
+                        + ") from dealer '" + event.pot.dealer() + "' may be lost: the balance is that much lower than right after it. "
+                        + "It was not paid again.", null);
+                }
+                return;
+            }
+        }
+    }
+
+    /**
+     * The most each limited dealer can have won from this player in Vault rounds
+     * the economy has forgotten. It forgets the latest ones, however many, so
+     * this is the best run of rounds that ends with the last one.
+     */
     private static Map<String, BigDecimal> recentGains(Account account) {
+        Map<String, BigDecimal> run = new HashMap<>();
         Map<String, BigDecimal> gains = new LinkedHashMap<>();
-        for (Event event : account.events) {
+        for (int i = account.events.size() - 1; i >= 0; i--) {
+            Event event = account.events.get(i);
             if (event.type == Type.CLOSE && event.booked && !event.pot.items() && event.seq > account.vaultSaved) {
-                gains.merge(event.pot.dealer(), net(event), BigDecimal::add);
+                gains.merge(event.pot.dealer(), run.merge(event.pot.dealer(), net(event), BigDecimal::add), BigDecimal::max);
             }
         }
         return gains;
@@ -969,6 +1003,10 @@ public final class StakeLedger {
                 account.open.put(event.pot, left);
             }
         }
+    }
+
+    private static Pot correction(String dealer, CurrencyMode mode) {
+        return new Pot(dealer, "", mode, "", "");
     }
 
     private static BigDecimal net(Event event) {
@@ -1169,7 +1207,7 @@ public final class StakeLedger {
             case TAKE -> join("T", playerId, event.seq, potFields(event.pot), event.stake, balance == null ? "" : balance);
             case CLOSE -> join("R", playerId, event.seq, potFields(event.pot), event.stake, event.payout,
                 event.booked ? 1 : 0, event.recovery ? 1 : 0);
-            case ADJUST -> join("A", playerId, event.seq, event.pot.dealer(), event.stake);
+            case ADJUST -> join("A", playerId, event.seq, event.pot.dealer(), event.stake, event.pot.mode().name());
         };
     }
 
@@ -1324,7 +1362,7 @@ public final class StakeLedger {
                 apply(account, event);
             }
             case "A" -> {
-                Event event = new Event(Type.ADJUST, Long.parseLong(f[2]), new Pot(decode(f[3]), "", CurrencyMode.STANDARD, "", ""),
+                Event event = new Event(Type.ADJUST, Long.parseLong(f[2]), correction(decode(f[3]), CurrencyMode.valueOf(f[5])),
                     new BigDecimal(f[4]), BigDecimal.ZERO, true, false);
                 account.seq = Math.max(account.seq, event.seq);
                 account.events.add(event);

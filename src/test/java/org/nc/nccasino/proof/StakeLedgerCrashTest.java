@@ -30,6 +30,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.io.TempDir;
 import org.nc.nccasino.budget.Commitment;
@@ -386,15 +387,27 @@ class StakeLedgerCrashTest {
             })));
     }
 
+    /** Every crash point, and a second crash during a share of the recoveries. */
     @TestFactory
     Stream<DynamicTest> aCrashAnywhereNeverMakesOrLosesMoney() {
+        return all(9);
+    }
+
+    /** The same with a second crash at every point of every recovery. */
+    @TestFactory
+    @Tag("slow")
+    Stream<DynamicTest> twoCrashesAnywhereNeverMakeOrLoseMoney() {
+        return all(1);
+    }
+
+    private Stream<DynamicTest> all(int every) {
         List<DynamicTest> tests = new ArrayList<>();
         for (CurrencyMode mode : List.of(CurrencyMode.STANDARD, CurrencyMode.VAULT)) {
             for (boolean limited : new boolean[] {false, true}) {
                 for (int room : mode == CurrencyMode.VAULT ? new int[] {36} : new int[] {36, 4}) {
                     for (Script script : scripts()) {
                         tests.add(DynamicTest.dynamicTest(mode + (limited ? " limited " : " unlimited ")
-                            + (room == 4 ? "full inventory " : "") + script.name(), () -> check(mode, limited, room, script)));
+                            + (room == 4 ? "full inventory " : "") + script.name(), () -> check(mode, limited, room, script, every)));
                     }
                 }
             }
@@ -402,7 +415,8 @@ class StakeLedgerCrashTest {
         return tests.stream();
     }
 
-    private void check(CurrencyMode mode, boolean limited, int room, Script script) {
+    private void check(CurrencyMode mode, boolean limited, int room, Script script, int every) {
+        int recoveries = 0;
         List<String> wrong = new ArrayList<>();
         Set<String> examples = new LinkedHashSet<>();
         int crashes = 0;
@@ -431,7 +445,7 @@ class StakeLedgerCrashTest {
                 }
                 for (Disk disk : server.taken()) {
                     server.restart(disk);
-                    server.recording = true;
+                    server.recording = recoveries++ % every == 0;
                     server.step = disk.at() + " > rejoin";
                     server.record();
                     server.people.values().forEach(server::join);
@@ -451,6 +465,9 @@ class StakeLedgerCrashTest {
             + ": " + crashes + " kills, " + short1 + " of them short");
         examples.stream().limit(6).forEach(example -> System.out.println("[short] " + example));
         assertTrue(wrong.isEmpty(), wrong.size() + " of " + crashes + ":\n" + String.join("\n", wrong.subList(0, Math.min(12, wrong.size()))));
+        if (mode == CurrencyMode.STANDARD) {
+            assertEquals(0, short1, "item money went missing: " + examples);
+        }
     }
 
     private Disk snapshotOf(Server server) {
