@@ -17,6 +17,7 @@ import org.nc.nccasino.entities.Client;
 import org.nc.nccasino.entities.Server;
 import org.nc.nccasino.helpers.SoundHelper;
 import org.nc.nccasino.payout.PayoutMessages;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.payout.PendingPayout;
 import org.nc.nccasino.session.ExitReason;
 import org.nc.nccasino.session.SessionRegistry;
@@ -506,6 +507,11 @@ public class RockPaperScissorsServer extends Server {
             chainWins = 0;
             exitSettlementPending = false;
             picks.clear();
+            StakeLedger ledger = StakeLedger.of(plugin);
+            if (!isPve() && ledger != null) {
+                // The winner is paid with the other player's stake, so both files must show it gone.
+                ledger.savePlayers(currencyMode, freshPlayer(chairOneOccupant), freshPlayer(chairTwoOccupant));
+            }
             startTimer();
         }
 
@@ -831,6 +837,33 @@ public class RockPaperScissorsServer extends Server {
             cashOut(playerId);
         }
 
+        private Player freshPlayer(Player seated) {
+            return seated == null ? null : Bukkit.getPlayer(seated.getUniqueId());
+        }
+
+        /**
+         * Ends both seats' stakes in the open-stake ledger, just before any
+         * payout moves. A kicked player gets nothing, whatever the result.
+         *
+         * @param payoutOne what the player in chair one is about to be given
+         */
+        private void endStakes(Player one, double payoutOne, Player two, double payoutTwo, double stake) {
+            StakeLedger ledger = StakeLedger.of(plugin);
+            if (ledger == null) {
+                return;
+            }
+            double paidOne = one == null || forfeited.contains(one.getUniqueId()) ? 0 : payoutOne;
+            double paidTwo = two == null || forfeited.contains(two.getUniqueId()) ? 0 : payoutTwo;
+            if (isPve()) {
+                if (one != null && !forfeited.contains(one.getUniqueId())) {
+                    ledger.settled(one.getUniqueId(), internalName, stake, paidOne);
+                }
+                return;
+            }
+            ledger.settledPvp(one == null ? null : one.getUniqueId(), paidOne,
+                two == null ? null : two.getUniqueId(), paidTwo, internalName, stake);
+        }
+
         /** Authoritative PvE cash-out shared by clicks, closes, and disconnect settlement. */
         private void cashOut(UUID playerId) {
             if (!isPve() || !gameActive) return;
@@ -851,6 +884,7 @@ public class RockPaperScissorsServer extends Server {
             cancelCountdown();
             picks.clear();
 
+            endStakes(chairOneOccupant, payout, null, 0, wager);
             if (payout > 0 && !forfeited.contains(playerId)) {
                 Player onlinePlayer = Bukkit.getPlayer(playerId);
                 if (onlinePlayer != null && onlinePlayer.isOnline()) {
@@ -916,6 +950,8 @@ public class RockPaperScissorsServer extends Server {
             timeLeft = 0;
             cancelCountdown();
             picks.clear();
+            boolean oneWins = isPve() ? cappedWin : winner == 0;
+            endStakes(payoutOne, oneWins ? payout : 0, payoutTwo, !isPve() && winner != 0 ? payout : 0, wager);
             handlePayout(payoutOne, payoutTwo, payout, winner, wager, cappedWin, overSafeMax);
             if (payoutOne != null) {
                 clearRidingSession(payoutOne.getUniqueId());
@@ -948,6 +984,7 @@ public class RockPaperScissorsServer extends Server {
             cancelCountdown();
             picks.clear();
 
+            endStakes(payoutOne, stake, payoutTwo, stake, stake);
             refundStakeIfDue(payoutOne, stake);
             refundStakeIfDue(payoutTwo, stake);
 
@@ -1081,6 +1118,7 @@ public class RockPaperScissorsServer extends Server {
             // and winnings, so the whole thing is refunded rather than half.
             long stakePot = isPve() ? pot : pot / 2;
             double stake = ChainPot.toAmount(stakePot, currencyMode);
+            double wager = ChainPot.toAmount(originalWager, currencyMode);
             Integer winner = committedWinner;
             Player payoutOne = chairOneOccupant;
             Player payoutTwo = chairTwoOccupant;
@@ -1109,6 +1147,8 @@ public class RockPaperScissorsServer extends Server {
                         pveWin ? ChainPot.toMoney(winnerPot, currencyMode) : java.math.BigDecimal.ZERO));
                 }
                 double winnerPayout = ChainPot.toAmount(winnerPot, currencyMode);
+                endStakes(payoutOne, winner == 0 ? winnerPayout : 0,
+                    payoutTwo, !isPve() && winner != 0 ? winnerPayout : 0, wager);
                 Player winningPlayer = winner == 0 ? payoutOne : payoutTwo;
                 if (winningPlayer != null && winnerPayout > 0
                     && !forfeited.contains(winningPlayer.getUniqueId())) {
@@ -1147,6 +1187,7 @@ public class RockPaperScissorsServer extends Server {
                 if (isPve()) {
                     settleBudget(org.nc.nccasino.budget.Money.of(ChainPot.toMoney(stakePot, currencyMode)));
                 }
+                endStakes(payoutOne, stake, payoutTwo, stake, wager);
                 if (payoutOne != null && stake > 0 && !forfeited.contains(payoutOne.getUniqueId())) {
                     queuePendingPayout(payoutOne.getUniqueId(), stake, PayoutMessages.serverRestartRefundContext("Rock Paper Scissors"));
                 }
@@ -1184,6 +1225,7 @@ public class RockPaperScissorsServer extends Server {
             if (gameActive) {
                 if (isPve()) {
                     settleBudget(org.nc.nccasino.budget.Money.ZERO);
+                    endStakes(chairOneOccupant, 0, null, 0, ChainPot.toAmount(originalWager, currencyMode));
                 }
                 forfeited.add(playerId);
                 if (isPve() && owningPlayerId.equals(playerId)) {
@@ -1200,6 +1242,7 @@ public class RockPaperScissorsServer extends Server {
             }
 
             forfeited.remove(playerId);
+            StakeLedger.endAll(plugin, playerId, internalName, 0);
             picks.remove(playerId);
 
             if (chairOneOccupant != null && chairOneOccupant.getUniqueId().equals(playerId)) {

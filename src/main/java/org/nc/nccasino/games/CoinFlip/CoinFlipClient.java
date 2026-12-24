@@ -1,6 +1,7 @@
 package org.nc.nccasino.games.CoinFlip;
 
 import java.util.HashMap;
+import org.nc.nccasino.payout.StakeLedger;
 import java.util.Map;
 import java.util.UUID;
 
@@ -706,6 +707,7 @@ public class CoinFlipClient extends Client implements TerminableSession {
      */
     private void handleAcceptRejected() {
         if (pendingAcceptAmount > 0) {
+            StakeLedger.end(plugin, player.getUniqueId(), internalName, pendingAcceptAmount, pendingAcceptAmount);
             creditPlayer(player, pendingAcceptAmount);
             pendingAcceptAmount = 0;
         }

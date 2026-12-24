@@ -29,6 +29,7 @@ import org.nc.nccasino.session.TerminationAction;
 import org.nc.nccasino.session.SessionRegistry;
 import org.nc.nccasino.session.TerminableSession;
 import org.nc.nccasino.payout.WagerFunding;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.payout.WagerGate;
 import org.nc.nccasino.budget.Commitment;
 import org.nc.nccasino.budget.DealerBudgetService;
@@ -599,6 +600,7 @@ public class BaccaratClient extends Client implements TerminableSession {
             }
             betHistory.clear();
             betStacks.clear();
+            StakeLedger.end(plugin, player.getUniqueId(), internalName, totalRefund, totalRefund);
             creditPlayer(player, totalRefund);
             refreshAllBetDisplays();
             if (SoundHelper.getSoundSafely("entity.villager.work_cartographer", player) != null)
@@ -719,6 +721,7 @@ public class BaccaratClient extends Client implements TerminableSession {
                 }
                 return;
             }
+            StakeLedger.end(plugin, player.getUniqueId(), internalName, removed, removed);
             creditPlayer(player, removed);
             updateBetDisplay(lastBetType,((BaccaratServer) server).getTotalBetForType(lastBetType));
             if (SoundHelper.getSoundSafely("ui.toast.in", player) != null)
@@ -809,6 +812,7 @@ public class BaccaratClient extends Client implements TerminableSession {
 
         if (isDraggingCurrency) {
             player.setItemOnCursor(null); // Remove held stack
+            StakeLedger.taken(plugin, player, internalName, betAmount);
         } else if (!tryRemoveWagerFromInventory(player, betAmount)) {
             // The debit failed after the reservation already grew to cover
             // it (a banked balance blocking the wager, a race with another

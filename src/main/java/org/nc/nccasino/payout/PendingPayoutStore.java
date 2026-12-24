@@ -41,9 +41,8 @@ import java.util.logging.Level;
  *   <li>{@link #addPendingPayout} keeps the record even if it cannot be
  *       written, so a caller that is told {@code true} can clear its own
  *       game state.</li>
- *   <li>{@link #attemptDeliver} only removes a record after the actual
- *       currency deposit succeeds — a failed deposit leaves the record
- *       pending for a later retry rather than losing it.</li>
+ *   <li>{@link #attemptDeliver} keeps a record whose currency deposit
+ *       failed pending for a later retry rather than losing it.</li>
  *   <li>Whatever {@code pending-payouts.yml} does not show yet (records owed,
  *       and records already delivered) is written to
  *       {@code pending-payouts-journal.yml} instead and applied on top of the
@@ -53,8 +52,10 @@ import java.util.logging.Level;
  *       the main file is current.</li>
  * </ul>
  *
- * <p>Not covered: a crash between a deposit and the write that records it,
- * and a disk that accepts neither file until the server stops (those debts
+ * <p>A record is taken off the disk just before it is paid and put back if the
+ * payment fails, so a crash in between can never pay it twice.
+ *
+ * <p>Not covered: a disk that accepts neither file until the server stops (those debts
  * and deliveries are logged in full for manual settlement).
  */
 public class PendingPayoutStore {
@@ -466,6 +467,10 @@ public class PendingPayoutStore {
             return true;
         }
 
+        StakeLedger ledger = StakeLedger.of(plugin);
+        if (ledger != null) {
+            ledger.beforeExternal(payout.playerId(), payout.currencyMode(), payout.amount());
+        }
         indexAdd(payout);
         unsavedRecords.add(payout.id());
         journalCurrent = false;
@@ -486,6 +491,11 @@ public class PendingPayoutStore {
      */
     public synchronized boolean isHeld(PendingPayout payout) {
         return payout != null && payout.equals(byId.get(payout.id()));
+    }
+
+    /** Whether a record with this id is owed, whatever it says. */
+    synchronized boolean holds(UUID payoutId) {
+        return byId.containsKey(payoutId);
     }
 
     public synchronized List<PendingPayout> getPending(UUID playerId) {
@@ -537,21 +547,61 @@ public class PendingPayoutStore {
      * removal from disk fails afterward — see {@link #markDelivered}.
      */
     public synchronized DeliveryResult attemptDeliver(Player player) {
+        StakeLedger ledger = StakeLedger.of(plugin);
+        if (ledger == null || !hasPending(player.getUniqueId())) {
+            return deliverPending(player);
+        }
+        // These payouts end no open stake; the round they came from is already closed.
+        DeliveryResult[] result = new DeliveryResult[1];
+        ledger.unrelated(() -> result[0] = deliverPending(player));
+        if (!result[0].delivered().isEmpty()) {
+            ledger.balanceChanged(player);
+        }
+        return result[0];
+    }
+
+    private DeliveryResult deliverPending(Player player) {
         List<PendingPayout> pending = getPending(player.getUniqueId());
         List<PendingPayout> delivered = new ArrayList<>();
         List<PendingPayout> stillPending = new ArrayList<>();
+        // Handed over in full, their records still on disk; see the end of this method.
+        List<PendingPayout> inHand = new ArrayList<>();
+        StakeLedger ledger = StakeLedger.of(plugin);
 
         for (PendingPayout payout : pending) {
             double owed = payout.amount();
+            if (ledger != null && ledger.wasHandedOver(player, payout)) {
+                // The server died after the items were saved with the player and before the record was removed.
+                markDelivered(payout.id());
+                continue;
+            }
             if (owed <= 0) {
                 markDelivered(payout.id());
                 delivered.add(payout);
                 continue;
             }
 
-            double remaining = depositCurrency(player, payout);
-            if (remaining <= 0) {
+            if (!canDeposit(payout)) {
+                stillPending.add(payout);
+                plugin.getLogger().warning("[NCCasino] Could not deliver pending payout " + payout.id()
+                    + " (" + payout.amount() + " " + payout.currencyMode() + ") to " + player.getUniqueId()
+                    + "; left pending for retry.");
+                continue;
+            }
+            boolean recordStays = ledger != null && fitsInHand(player, payout);
+            if (!recordStays) {
                 markDelivered(payout.id());
+            }
+            double remaining = depositCurrency(player, payout);
+            if (recordStays) {
+                if (remaining <= 0) {
+                    inHand.add(payout);
+                    delivered.add(payout);
+                    continue;
+                }
+                markDelivered(payout.id());
+            }
+            if (remaining <= 0) {
                 delivered.add(payout);
                 continue;
             }
@@ -561,54 +611,78 @@ public class PendingPayoutStore {
                 // record to only what is still owed so a retry can never pay
                 // the delivered portion a second time.
                 PendingPayout reduced = reduceTo(payout, remaining);
-                stillPending.add(reduced == null ? payout : reduced);
+                stillPending.add(reduced);
                 plugin.getLogger().warning("[NCCasino] Partially delivered pending payout " + payout.id()
                     + " to " + player.getUniqueId() + "; " + remaining + " of " + owed
                     + " still owed and retained for retry.");
                 continue;
             }
 
+            putBack(payout);
             stillPending.add(payout);
             plugin.getLogger().warning("[NCCasino] Could not deliver pending payout " + payout.id()
                 + " (" + payout.amount() + " " + payout.currencyMode() + ") to " + player.getUniqueId()
                 + "; left pending for retry.");
         }
 
+        if (ledger != null && !delivered.isEmpty()) {
+            // The items and the note that they were handed over reach the disk in one file,
+            // then the records go: a crash in between neither loses nor repeats them.
+            ledger.handedOver(player, inHand);
+            ledger.savePlayer(player);
+            inHand.forEach(payout -> markDelivered(payout.id()));
+        }
         return new DeliveryResult(delivered, stillPending);
     }
 
-    /**
-     * Rewrites a partially-delivered record in place, keeping its id so the
-     * whole change is a single durable write rather than a remove-then-add
-     * pair that could lose or duplicate the payout in between.
-     *
-     * <p>On a persist failure the reduced amount is deliberately kept in
-     * memory anyway: the delivered portion is already in the player's hands,
-     * so the smaller figure is the only one that cannot pay it twice while
-     * this instance is running. The stale on-disk record is logged for manual
-     * reconciliation, matching {@link #markDelivered}'s reasoning.
-     */
-    private synchronized PendingPayout reduceTo(PendingPayout original, double remainingAmount) {
-        PendingPayout existing = byId.get(original.id());
-        if (existing == null) {
-            return null;
+    /** Whether an item payout goes into the inventory whole, so nothing of it has to be banked or dropped. */
+    private boolean fitsInHand(Player player, PendingPayout payout) {
+        if (payout.currencyMode() == CurrencyMode.VAULT) {
+            return false;
         }
+        Material material = Material.matchMaterial(payout.currencyMaterial());
+        return material != null && payout.amount() <= OverflowBankService.freeCapacityUnits(
+            player.getInventory(), material, material.getMaxStackSize());
+    }
 
-        PendingPayout reduced = new PendingPayout(
-            existing.id(), existing.playerId(), existing.gameType(), existing.dealerInternalName(),
-            existing.currencyMode(), existing.currencyMaterial(), existing.currencyName(),
-            remainingAmount, existing.createdAtEpochMillis(), existing.context());
+    /** Whether a payment can even be tried, so a hopeless one costs no disk write on every join. */
+    private boolean canDeposit(PendingPayout payout) {
+        if (payout.currencyMode() == CurrencyMode.VAULT) {
+            return plugin.getVaultHook() != null && plugin.getVaultHook().isEconomyAvailable();
+        }
+        return payout.currencyMaterial() != null && Material.matchMaterial(payout.currencyMaterial()) != null
+            && plugin.getOverflowBankService() != null;
+    }
 
-        indexRemove(existing);
-        indexAdd(reduced);
-        unsavedRecords.add(reduced.id());
+    /** Puts a record back, under the same id, whose payment did not go through. */
+    private void putBack(PendingPayout payout) {
+        indexAdd(payout);
+        unsavedDeliveries.remove(payout.id());
+        unsavedRecords.add(payout.id());
         journalCurrent = false;
-
         if (!save()) {
-            plugin.getLogger().severe("[NCCasino] Delivered part of pending payout " + original.id()
-                + " to " + original.playerId() + " but could not save the reduced remainder ("
-                + remainingAmount + ") to pending-payouts.yml. " + whereKept());
+            plugin.getLogger().severe("[NCCasino] Could not save what is still owed of pending payout "
+                + describe(payout) + " to pending-payouts.yml. " + whereKept());
         }
+    }
+
+    /** Lowers a waiting payout to what is still certain to be owed; 0 removes it. */
+    void withhold(PendingPayout payout, double remainingAmount) {
+        if (remainingAmount > 0) {
+            indexRemove(payout);
+            reduceTo(payout, remainingAmount);
+        } else {
+            markDelivered(payout.id());
+        }
+    }
+
+    /** Puts back only what a partly delivered payout still owes. */
+    private PendingPayout reduceTo(PendingPayout original, double remainingAmount) {
+        PendingPayout reduced = new PendingPayout(
+            original.id(), original.playerId(), original.gameType(), original.dealerInternalName(),
+            original.currencyMode(), original.currencyMaterial(), original.currencyName(),
+            remainingAmount, original.createdAtEpochMillis(), original.context());
+        putBack(reduced);
         return reduced;
     }
 

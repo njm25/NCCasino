@@ -38,6 +38,7 @@ import org.nc.nccasino.currency.VaultCurrencyProvider;
 import org.nc.nccasino.entities.DealerInventory;
 import org.nc.nccasino.helpers.SoundHelper;
 import org.nc.nccasino.payout.PayoutMessages;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.payout.PendingPayout;
 import org.nc.nccasino.session.ExitReason;
 import org.nc.nccasino.session.GameTerminationPolicy;
@@ -711,6 +712,7 @@ public class MinesTable extends DealerInventory implements TerminableSession {
                             return;
                         }
                         player.setItemOnCursor(null);
+                        StakeLedger.taken(plugin, player, internalName, wagerAmount);
                     } else {
                         boolean removed = units > 0 && removeWagerFromInventory(player, units);
 						if (!removed) {
@@ -1126,6 +1128,7 @@ public class MinesTable extends DealerInventory implements TerminableSession {
        gameOver = true;
        gameState = GameState.GAME_OVER;
        settleBudget(Money.ZERO);
+       endStake(0);
        switch(plugin.getPreferences(player.getUniqueId()).getMessageSetting()){
         case STANDARD:{
             player.sendMessage(text("mines.game-over-message"));
@@ -1378,6 +1381,7 @@ public class MinesTable extends DealerInventory implements TerminableSession {
 			// still bank or queue the amount, but the dealer has already
 			// paid it either way.
 			settleBudget(Money.of(winnings));
+			endStake(winnings);
 
 			if (isVault) {
 				java.math.BigDecimal betBD = MoneyHelper.clampNonNegative(MoneyHelper.bd(totalBet));
@@ -1499,6 +1503,7 @@ public class MinesTable extends DealerInventory implements TerminableSession {
 			// still bank or queue the amount, but the dealer has already
 			// paid it either way.
 			settleBudget(Money.of(winnings));
+			endStake(winnings);
 
 			if (isVault) {
 				java.math.BigDecimal betBD = MoneyHelper.clampNonNegative(MoneyHelper.bd(totalBet));
@@ -1810,6 +1815,12 @@ public class MinesTable extends DealerInventory implements TerminableSession {
 		return false;
     }
 
+    /** Ends the round's stake in the open-stake ledger, just before {@code payout} is handed over. */
+    private void endStake(double payout) {
+        StakeLedger.end(plugin, playerId, internalName,
+            betStack.stream().mapToDouble(Double::doubleValue).sum(), payout);
+    }
+
     private void refundAllBets(Player player) {
         double totalBet=0;
         for(double t:betStack){
@@ -1827,6 +1838,8 @@ public class MinesTable extends DealerInventory implements TerminableSession {
 
     private void refundBet(Player player, int amount) {
         if (amount <= 0) return; // No refund needed for zero amount
+
+        StakeLedger.end(plugin, player.getUniqueId(), internalName, amount, amount);
 
 		CurrencyProvider provider = getCurrencyProvider();
 		if (provider != null && provider.getMode() != org.nc.nccasino.currency.CurrencyMode.STANDARD) {
@@ -1976,6 +1989,19 @@ public class MinesTable extends DealerInventory implements TerminableSession {
 
 
     void endGame() {
+        if (cashOutDepositPending) {
+            // Exit clicked just after Cash Out: pay it now, as closing the
+            // window does. Clearing the bets below would leave its delayed
+            // task with nothing to pay.
+            if (cashOutTaskId != -1) {
+                Bukkit.getScheduler().cancelTask(cashOutTaskId);
+                scheduledTasks.remove(Integer.valueOf(cashOutTaskId));
+                cashOutTaskId = -1;
+            }
+            cashOutDepositPending = false;
+            gameOver = false;
+            closeCashOut();
+        }
         // Safety net for a mid-game exit (e.g. the Exit door clicked while
         // GameState.PLAYING): a round already resolved via cashOut()/a mine
         // hit already settled and cleared this, making the call below a
@@ -1993,6 +2019,9 @@ public class MinesTable extends DealerInventory implements TerminableSession {
         if (player != null) {
             if (gameState == GameState.PLACING_WAGER || gameState == GameState.WAITING_TO_START) {
                 refundAllBets(player);  // Refund any remaining bets
+            }
+            if (!cashOutDepositPending) {
+                StakeLedger.endAll(plugin, playerId, internalName, 0);
             }
             betStack.clear();
         }
@@ -2133,6 +2162,7 @@ public class MinesTable extends DealerInventory implements TerminableSession {
         // round already settled explicitly, since settleBudget clears the
         // commitment the first time it runs.
         settleBudget(Money.ZERO);
+        StakeLedger.endAll(plugin, terminatedPlayerId, internalName, 0);
 
         betStack.clear();
 
@@ -2192,6 +2222,7 @@ public class MinesTable extends DealerInventory implements TerminableSession {
         }
         double winnings = safePicks == 0 ? totalBet : totalBet * calculatePayoutMultiplier(safePicks);
         settleBudget(Money.of(Math.max(0.0, winnings)));
+        endStake(Math.max(0.0, winnings));
         if (winnings <= 0) {
             return;
         }

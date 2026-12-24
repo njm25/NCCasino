@@ -4,6 +4,7 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.nc.nccasino.helpers.StoreFile;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.Nccasino;
 import org.nc.nccasino.currency.CurrencyMode;
 import org.nc.nccasino.payout.BankedCurrency;
@@ -961,6 +962,7 @@ public class DealerBudgetStore {
                 + "; refusing the mismatched retry.");
             return Settlement.failed();
         }
+        noteBooking(dealer, current, Map.of(reservationId, normalizedPayout));
         if (existingIntent == null) {
             Boolean recorded = mutate(dealer, state -> {
                 if (!state.hasReservation(reservationId)) {
@@ -1042,6 +1044,7 @@ public class DealerBudgetStore {
             return results;
         }
 
+        noteBooking(dealer, current, open);
         boolean needsIntent = false;
         for (String id : open.keySet()) {
             if (current.settlementIntent(id) == null) {
@@ -1144,6 +1147,48 @@ public class DealerBudgetStore {
         return Settlement.settled(normalizedPayout, exposureViolation, insolvent);
     }
 
+    /**
+     * Tells the open-stake ledger what these settlements are about to put into
+     * (or take out of) the dealer's own money, before any of it is written.
+     */
+    private void noteBooking(String dealer, DealerBudgetState state, Map<String, BigDecimal> payouts) {
+        StakeLedger ledger = StakeLedger.of(plugin);
+        if (ledger == null) {
+            return;
+        }
+        for (Map.Entry<String, BigDecimal> entry : payouts.entrySet()) {
+            Reservation reservation = state.reservation(entry.getKey());
+            if (reservation == null || state.isLegacy(entry.getKey())) {
+                continue;
+            }
+            BigDecimal stake = state.escrowedStake(entry.getKey());
+            BigDecimal net = Money.subtract(stake == null ? Money.ZERO : stake, entry.getValue());
+            BigDecimal free = Money.clampNonNegative(Money.add(
+                Money.subtract(state.liveBalance(), state.reservedTotal()), reservation.amount()));
+            // A dealer that runs dry pays only what it has.
+            ledger.dealerBooked(reservation.playerId(), dealer, entry.getKey(), net.max(free.negate()));
+        }
+    }
+
+    /**
+     * Puts right what a round that a crash undid had moved: {@code delta} is
+     * added to the dealer's own money, once per {@code reversalId}.
+     *
+     * @return whether the change is on disk (now or from an earlier call)
+     */
+    public synchronized boolean reverse(String dealer, String reversalId, BigDecimal delta) {
+        if (state(dealer).isTombstoned(reversalId)) {
+            return true;
+        }
+        return mutate(dealer, state -> {
+            // What others were promised stays covered, whatever is undone here.
+            state.setLiveBalance(Money.min(Money.add(state.liveBalance(), Money.of(delta)), Money.MAX)
+                .max(state.reservedTotal()));
+            state.tombstone(reversalId);
+            return Boolean.TRUE;
+        }) != null;
+    }
+
     /** Durable awarded results still waiting for their ledger debit. */
     public synchronized Map<String, BigDecimal> settlementIntents(String dealer) {
         Map<String, BigDecimal> copy = new LinkedHashMap<>();
@@ -1234,12 +1279,24 @@ public class DealerBudgetStore {
      */
     public synchronized List<String> closeReservationsFromEarlierRuns() {
         List<String> closed = new ArrayList<>();
+        StakeLedger ledger = StakeLedger.of(plugin);
+        if (ledger != null) {
+            ledger.dropUnwrittenBookings((dealer, id) ->
+                state(dealer).hasReservation(id) && state(dealer).settlementIntent(id) == null);
+        }
         for (String dealer : new ArrayList<>(states.keySet())) {
             for (Reservation reservation : new ArrayList<>(states.get(dealer).reservations())) {
                 BigDecimal intent = states.get(dealer).settlementIntent(reservation.id());
-                BigDecimal payout = intent == null ? Money.ZERO : intent;
+                BigDecimal escrow = states.get(dealer).escrowedStake(reservation.id());
+                // The open-stake ledger gives the player back an unfinished bet, so the dealer cannot keep it.
+                // A player it has never heard of was not charged yet: the reservation is saved first.
+                boolean undone = intent == null && escrow != null && ledger != null
+                    && (ledger.existedBefore() || ledger.knows(reservation.playerId()));
+                BigDecimal payout = undone ? escrow : intent == null ? Money.ZERO : intent;
                 Settlement result = settle(dealer, reservation.id(), payout);
-                String what = intent == null
+                String what = undone
+                    ? "released it (the unfinished " + reservation.gameType() + " bet of " + Money.store(escrow) + " is undone)"
+                    : intent == null
                     ? "released it (the " + reservation.gameType() + " stake stays with the dealer)"
                     : "completed its awarded payout of " + Money.store(intent);
                 closed.add("Dealer '" + dealer + "': a reservation of " + Money.store(reservation.amount())

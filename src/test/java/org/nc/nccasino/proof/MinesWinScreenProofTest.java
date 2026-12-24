@@ -133,4 +133,24 @@ class MinesWinScreenProofTest {
         assertEquals(10, end, "BUG M1: a click on slot 52 during the win animation took " + (10 - afterClick)
             + " sniffer eggs; after the reset the player has " + end);
     }
+
+    /** The payout runs half a second after Cash Out; leaving through the Exit door in between must not lose it. */
+    @Test
+    void exitRightAfterCashOutStillPaysTheWin() throws Exception {
+        start(Material.EMERALD);
+        inv.slots[0] = new ItemStack(Material.EMERALD, 10);
+        openTable();
+
+        click(47); // chip 1
+        click(53); // Place Bet: 1
+        click(44); // Start
+        assertEquals(9, inv.countAll(Material.EMERALD), "precondition: 1 staked");
+        click(49); // Cash Out with no pick: the 1 is on its way back
+        assertEquals(9, inv.countAll(Material.EMERALD), "precondition: not paid yet");
+        Method exit = MinesTable.class.getDeclaredMethod("endGame");
+        exit.setAccessible(true);
+        exit.invoke(table);
+        env.scheduler.advance(40);
+        assertEquals(10, inv.countAll(Material.EMERALD), "BUG: Exit during the cash-out delay lost the payout");
+    }
 }

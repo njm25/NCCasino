@@ -22,6 +22,7 @@ import org.nc.nccasino.currency.VaultCurrencyProvider;
 import org.nc.nccasino.helpers.AttributeHelper;
 import org.nc.nccasino.helpers.SoundHelper;
 import org.nc.nccasino.payout.PayoutMessages;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.payout.PendingPayout;
 import org.nc.nccasino.session.ExitReason;
 import org.nc.nccasino.session.GameTerminationPolicy;
@@ -231,6 +232,12 @@ public class DragonClient extends Client implements TerminableSession {
         }
         budgetCommitment = result;
         return true;
+    }
+
+    /** Ends the descent's stake in the open-stake ledger, just before {@code payout} is handed over. */
+    private void endStake(double payout) {
+        StakeLedger.end(plugin, player.getUniqueId(), internalName,
+            betStack.stream().mapToDouble(Double::doubleValue).sum(), payout);
     }
 
     /** Pays the round's result and releases the descent's reservation, exactly once. */
@@ -515,6 +522,7 @@ public class DragonClient extends Client implements TerminableSession {
         gameOverTriggered = true;
         moveLocked = true;
         settleBudget(org.nc.nccasino.budget.Money.ZERO);
+        endStake(0);
     
         // Cancel all scheduled tasks
         for (int taskID : taskIDs) {
@@ -872,6 +880,7 @@ public class DragonClient extends Client implements TerminableSession {
 			// amount that will actually be deposited -- Vault's fractional
 			// currency has no separate rounding step to disagree with.
 			settleBudget(org.nc.nccasino.budget.Money.of(winningsBD));
+			endStake(MoneyHelper.toVaultDouble(winningsBD));
 
 			double winningsDouble = MoneyHelper.toVaultDouble(winningsBD);
 			double profitDouble = MoneyHelper.toVaultDouble(winningsBD.subtract(betAmount));
@@ -914,6 +923,7 @@ public class DragonClient extends Client implements TerminableSession {
 			// independently re-rounds.
 			double winnings = applyProbabilisticRounding(totalBet * payoutMultiplier, player);
 			settleBudget(org.nc.nccasino.budget.Money.of(winnings));
+			endStake(winnings);
 			// Notify the player
 			server.sendPayoutMessage(player, winnings, true, (winnings - totalBet));
 		
@@ -1059,6 +1069,7 @@ public class DragonClient extends Client implements TerminableSession {
         // settle. A no-op wherever the round already settled explicitly,
         // since settleBudget clears the commitment the first time it runs.
         settleBudget(org.nc.nccasino.budget.Money.ZERO);
+        StakeLedger.endAll(plugin, terminatedPlayerId, internalName, 0);
 
         betStack.clear();
 
@@ -1088,6 +1099,7 @@ public class DragonClient extends Client implements TerminableSession {
         double totalBet = betStack.stream().mapToDouble(Double::doubleValue).sum();
         double winnings = totalBet * calculatePayoutMultiplier();
         settleBudget(org.nc.nccasino.budget.Money.of(Math.max(0.0, winnings)));
+        endStake(Math.max(0.0, winnings));
         if (winnings <= 0) {
             return;
         }

@@ -79,6 +79,7 @@ import org.nc.nccasino.payout.OverflowBankStore;
 import org.nc.nccasino.budget.DealerBudgetService;
 import org.nc.nccasino.budget.DealerBudgetStore;
 import org.nc.nccasino.payout.PendingPayoutStore;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.games.Slots.SlotsChatPromptService;
 import org.nc.nccasino.games.Slots.SlotsProfileStore;
 import org.nc.nccasino.localization.LanguageMode;
@@ -107,6 +108,7 @@ public final class Nccasino extends JavaPlugin implements Listener {
     private VaultHook vaultHook;
     private CurrencyManager currencyManager;
     private PendingPayoutStore pendingPayoutStore;
+    private StakeLedger stakeLedger;
     private OverflowBankStore overflowBankStore;
     private OverflowBankService overflowBankService;
     private OverflowBankReminder overflowBankReminder;
@@ -153,6 +155,9 @@ public final class Nccasino extends JavaPlugin implements Listener {
         CitizensDealerSupport.shutdown();
         if (pendingPayoutStore != null) {
             pendingPayoutStore.shutdown();
+        }
+        if (stakeLedger != null) {
+            stakeLedger.close();
         }
         savePreferences();
         // bStats' timer thread holds this plugin; left running, every /reload
@@ -246,6 +251,9 @@ public final class Nccasino extends JavaPlugin implements Listener {
             return;
         }
         for (Player player : Bukkit.getOnlinePlayers()) {
+            if (stakeLedger != null) {
+                stakeLedger.playerPresent(player, false);
+            }
             playerSessionListener.deliverOwedWinnings(player);
         }
     }
@@ -308,6 +316,12 @@ public final class Nccasino extends JavaPlugin implements Listener {
         pendingPayoutStore = new PendingPayoutStore(this);
         // Retries a pending-payouts.yml write that failed (cheap when nothing is unsaved).
         Bukkit.getScheduler().runTaskTimer(this, pendingPayoutStore::flush, 1200L, 1200L);
+
+        // Open stakes, so a crash neither loses nor doubles them. Before the
+        // budgets, whose leftover reservations are closed with its help.
+        stakeLedger = new StakeLedger(this);
+        Bukkit.getScheduler().runTaskTimerAsynchronously(this, stakeLedger::flush, 20L, 20L);
+        Bukkit.getScheduler().runTaskTimer(this, stakeLedger::tidy, 6000L, 6000L);
 
         // Overflow banking: already-won item money waiting only for physical
         // space. Constructed before any listener so nothing can pay out
@@ -795,6 +809,11 @@ public final class Nccasino extends JavaPlugin implements Listener {
 
     public OverflowBankService getOverflowBankService() {
         return overflowBankService;
+    }
+
+    /** Every open stake, kept so a crash neither loses nor doubles it. */
+    public StakeLedger getStakeLedger() {
+        return stakeLedger;
     }
 
     public PendingPayoutStore getPendingPayoutStore() {

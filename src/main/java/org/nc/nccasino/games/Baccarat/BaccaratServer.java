@@ -28,6 +28,7 @@ import org.nc.nccasino.helpers.SoundHelper;
 import org.nc.nccasino.objects.Card;
 import org.nc.nccasino.objects.Deck;
 import org.nc.nccasino.payout.PayoutMessages;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.payout.PendingPayout;
 import org.nc.nccasino.session.ExitReason;
 import org.nc.nccasino.session.SessionRegistry;
@@ -324,6 +325,7 @@ public class BaccaratServer extends Server {
             if (clients.get(playerId) instanceof BaccaratClient baccaratClient) {
                 baccaratClient.refundPortfolio(MoneyHelper.clampNonNegative(MoneyHelper.bd(totalRefund)));
             }
+            StakeLedger.end(plugin, playerId, internalName, totalRefund, totalRefund);
             creditPlayer(player, totalRefund);
             if (SoundHelper.getSoundSafely("entity.villager.work_cartographer", player) != null)
             player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_WORK_CARTOGRAPHER, SoundCategory.MASTER, 1.0f, 1.0f);
@@ -350,6 +352,7 @@ public class BaccaratServer extends Server {
         if (budgetHolder != null) {
             budgetHolder.settlePortfolio(java.math.BigDecimal.ZERO);
         }
+        StakeLedger.endAll(plugin, playerId, internalName, 0);
 
         Map<BaccaratClient.BetOption, Double> bets = playerBets.remove(playerId);
         if (bets != null) {
@@ -929,6 +932,7 @@ public class BaccaratServer extends Server {
 			if (budgetHolder != null) {
 				budgetHolder.settlePortfolio(MoneyHelper.clampNonNegative(MoneyHelper.bd(payout)));
 			}
+			StakeLedger.end(plugin, playerId, internalName, totalBet, payout);
 
 			CurrencyProvider provider = plugin.getCurrencyManager() != null ? plugin.getCurrencyManager().getProvider(internalName) : null;
 			boolean isVault = provider != null && provider.getMode() == CurrencyMode.VAULT && provider instanceof VaultCurrencyProvider;
@@ -1108,6 +1112,7 @@ public class BaccaratServer extends Server {
     	broadcastBetDisplays();
 
     	if (total > 0) {
+    		StakeLedger.end(plugin, playerId, internalName, total, total);
     		queuePendingPayout(playerId, total, PayoutMessages.serverRestartRefundContext("Baccarat"));
     	}
     }
@@ -1130,6 +1135,8 @@ public class BaccaratServer extends Server {
             if (budgetHolder != null) {
                 budgetHolder.settlePortfolio(payout);
             }
+            StakeLedger.end(plugin, playerId, internalName,
+                bets.values().stream().mapToDouble(Double::doubleValue).sum(), payout.doubleValue());
             if (payout.compareTo(java.math.BigDecimal.ZERO) > 0) {
                 queuePendingPayout(playerId, payout.doubleValue(), PayoutMessages.committedResultContext("Baccarat"));
             }

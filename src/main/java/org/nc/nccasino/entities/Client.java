@@ -26,6 +26,7 @@ import org.nc.nccasino.objects.Suit;
 import java.util.*;
 import java.util.stream.Collectors;
 import org.nc.nccasino.payout.BankedCurrency;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.payout.OverflowBankService;
 import org.nc.nccasino.payout.WagerGate;
 import org.nc.nccasino.payout.WagerFunding;
@@ -326,6 +327,7 @@ public abstract class Client extends DealerInventory {
                 return;
             }
             player.setItemOnCursor(null);
+            StakeLedger.taken(plugin, player, internalName, wagerAmount);
         } else {
             int units = MoneyHelper.toWagerUnits(wagerAmount);
             boolean removed = units > 0 && tryRemoveCurrencyFromInventory(player, units);
@@ -839,6 +841,8 @@ public abstract class Client extends DealerInventory {
 
     public void refundCurrency(Player player, int amount) {
         if (amount <= 0) return;
+
+        StakeLedger.end(plugin, player.getUniqueId(), internalName, amount, amount);
 
         CurrencyProvider provider = getCurrencyProvider();
         ItemStack stack = null;

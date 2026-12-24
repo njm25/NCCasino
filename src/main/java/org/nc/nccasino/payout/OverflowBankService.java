@@ -75,7 +75,7 @@ public class OverflowBankService {
         if (material == null) {
             // Nothing can be handed over, but the debt is real. Bank it so it
             // survives for reconciliation rather than evaporating.
-            return store.credit(playerId, currency, amount)
+            return bankWinnings(playerId, currency, amount)
                 ? new ItemDeliveryOutcome(amount, 0L, 0L, amount, 0L)
                 : ItemDeliveryOutcome.allUnsettled(amount);
         }
@@ -91,7 +91,22 @@ public class OverflowBankService {
         if (!plan.hasOverflow()) {
             return deliverEntirelyIntoInventory(player, playerId, currency, material, amount, stackSize);
         }
-        return deliverWithOverflow(player, playerId, currency, material, plan, amount, stackSize);
+        ItemDeliveryOutcome outcome = deliverWithOverflow(player, playerId, currency, material, plan, amount, stackSize);
+        StakeLedger ledger = StakeLedger.of(plugin);
+        if (ledger != null && outcome.toInventory() > 0) {
+            // The player file saved before banking does not have these items yet.
+            ledger.savePlayer(player);
+        }
+        return outcome;
+    }
+
+    /** Banks part of a payout, first making sure a crash cannot pay the same round again. */
+    private boolean bankWinnings(UUID playerId, BankedCurrency currency, long amount) {
+        StakeLedger ledger = StakeLedger.of(plugin);
+        if (ledger != null) {
+            ledger.beforeExternal(playerId, currency.mode(), amount);
+        }
+        return store.credit(playerId, currency, amount);
     }
 
     /**
@@ -109,7 +124,7 @@ public class OverflowBankService {
 
         // The capacity probe said this would fit and Bukkit disagreed. Bank
         // the difference; only report it unsettled if even that fails.
-        if (store.credit(playerId, currency, shortfall)) {
+        if (bankWinnings(playerId, currency, shortfall)) {
             return new ItemDeliveryOutcome(amount, inserted, 0L, shortfall, 0L);
         }
         return new ItemDeliveryOutcome(amount, inserted, 0L, 0L, shortfall);
@@ -133,7 +148,7 @@ public class OverflowBankService {
         ItemDeliveryPlan plan, long amount, int stackSize) {
 
         long reserved = plan.toDrop() + plan.toBank();
-        if (!store.credit(playerId, currency, reserved)) {
+        if (!bankWinnings(playerId, currency, reserved)) {
             plugin.getLogger().severe("[NCCasino] Could not reserve " + reserved + " " + currency.storageKey()
                 + " in the overflow bank for " + playerId + "; no items were moved and the paying game still owes"
                 + " the full " + amount + ". It must retry rather than treat this as settled.");
@@ -144,7 +159,7 @@ public class OverflowBankService {
         long unsettled = 0L;
         long shortfall = plan.toInventory() - inserted;
         if (shortfall > 0) {
-            if (store.credit(playerId, currency, shortfall)) {
+            if (bankWinnings(playerId, currency, shortfall)) {
                 reserved += shortfall;
             } else {
                 // Never delivered and never banked -- the caller still owes
@@ -235,6 +250,7 @@ public class OverflowBankService {
             return 0L;
         }
         UUID playerId = player.getUniqueId();
+        boolean moved = false;
 
         for (OverflowBankStore.Entry entry : store.entriesFor(playerId)) {
             Material material = resolveMaterial(entry.currency());
@@ -250,7 +266,12 @@ public class OverflowBankService {
             long inserted = insert(player, material, deliverable, stackSize);
             if (inserted > 0) {
                 store.debit(playerId, entry.currency(), inserted);
+                moved = true;
             }
+        }
+        StakeLedger ledger = StakeLedger.of(plugin);
+        if (moved && ledger != null) {
+            ledger.savePlayer(player);
         }
 
         return store.totalUnits(playerId);

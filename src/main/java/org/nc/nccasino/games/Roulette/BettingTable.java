@@ -32,6 +32,7 @@ import org.nc.nccasino.helpers.SoundHelper;
 import org.nc.nccasino.helpers.Preferences;
 import org.nc.nccasino.games.Slots.CasinoSongs;
 import org.nc.nccasino.payout.PayoutMessages;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.payout.PendingPayout;
 import java.util.*;
 import org.nc.nccasino.payout.BankedCurrency;
@@ -484,6 +485,12 @@ public class BettingTable extends DealerInventory {
         // whether the dealer has already paid it.
         settlePortfolio(Money.of(totalPayoutFinal));
         Player player = Bukkit.getPlayer(playerId);
+        if (totalPayoutFinal > 0 && player != null && player.isOnline()) {
+            // Paid a second from now; a crash before that still owes this result.
+            StakeLedger.decided(plugin, playerId, internalName, totalPayoutFinal);
+        } else {
+            StakeLedger.endAll(plugin, playerId, internalName, totalPayoutFinal);
+        }
 
         if (player != null && player.isOnline()) {
             // Build result message
@@ -592,6 +599,7 @@ public class BettingTable extends DealerInventory {
                 }
                 if (totalPayoutFinal > 0) {
                     if (rouletteInventory.claimOnlineDeposit(playerId, totalPayoutFinal)) {
+                        StakeLedger.endAll(plugin, playerId, internalName, totalPayoutFinal);
                         refundWagerToInventory(player, totalPayoutFinal);
                         rouletteInventory.finalizeRoundResolution(playerId);
                     }
@@ -869,6 +877,7 @@ public class BettingTable extends DealerInventory {
                 if (canBet) {
                     if (usedHeldItem) {
                         player.setItemOnCursor(null); // Remove the held stack
+                        StakeLedger.taken(plugin, player, internalName, wagerAmount);
                     } else {
 						boolean removed = removeWagerFromInventory(player, wagerAmount);
 						if (!removed) {
@@ -1020,6 +1029,7 @@ public class BettingTable extends DealerInventory {
                         break;
                     }
                 } 
+                StakeLedger.end(plugin, playerId, internalName, lastBet.getSecond(), lastBet.getSecond());
                 refundWagerToInventory(player, lastBet.getSecond());
                 updateAllLore();
                  if (SoundHelper.getSoundSafely("UI.TOAST.IN", player) != null)player.playSound(player.getLocation(), Sound.UI_TOAST_IN,SoundCategory.MASTER, 3f, 1.0f);
@@ -1108,6 +1118,7 @@ private boolean isValidSlotPage2(int slot) {
     public void clearAllBetsAndRefund(Player player) {
         long totalRefund = betStack.stream().mapToLong(Pair::getSecond).sum();
         refundPortfolio(Money.of(totalRefund));
+        StakeLedger.end(plugin, playerId, internalName, totalRefund, totalRefund);
         refundWagerToInventory(player, totalRefund);
         betStack.clear();
     }

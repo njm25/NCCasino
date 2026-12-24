@@ -49,6 +49,7 @@ import org.nc.nccasino.objects.Rank;
 import org.nc.nccasino.objects.Suit;
 import org.nc.nccasino.helpers.SoundHelper;
 import org.nc.nccasino.payout.PayoutMessages;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.payout.PendingPayout;
 import org.nc.nccasino.session.ExitReason;
 import org.nc.nccasino.session.GameTerminationPolicy;
@@ -1209,6 +1210,8 @@ private void registerListener() {
                 ? org.nc.nccasino.budget.Money.of(insuranceStake)
                 : org.nc.nccasino.budget.Money.ZERO);
         }
+        // Whatever was refunded has already been ended as a refund; the dealer keeps the rest.
+        StakeLedger.endAll(plugin, playerId, internalName, 0);
     }
 
     /**
@@ -6364,6 +6367,7 @@ private void handleDoubleDown(Player player) {
         if (amount <= 0) {
             return;
         }
+        StakeLedger.end(plugin, playerId, internalName, amount, amount);
         Player player = Bukkit.getPlayer(playerId);
         if (player == null || !player.isOnline()) {
             queuePendingRefund(playerId, amount);
@@ -6946,6 +6950,7 @@ private void removePlayerData(UUID playerId) {
                 return;
             }
             player.setItemOnCursor(null); // Removes the stack from the cursor -- this IS the debit for a cursor-drag commit
+            StakeLedger.taken(plugin, player, internalName, amount);
             // must NOT also call removeWagerFromInventory -- see commitWager's doc. May reject and refund (see
             // BlackjackInsuranceWagerPolicy) -- only play the success sound/start the countdown if it actually committed.
             boolean committed = commitWagerFundsAlreadyRemoved(player, playerId, betSpotSlot, amount);
@@ -7044,6 +7049,7 @@ private void removePlayerData(UUID playerId) {
                 }
             }
             double totalRefund = BlackjackWagerLedger.undoAll(increments);
+            StakeLedger.end(plugin, playerId, internalName, totalRefund, totalRefund);
             // Retained inside deliverOrRetain if it cannot be handed over --
             // never queued again here.
             reportRefundDisposition(player, addWagerToInventory(
@@ -7139,6 +7145,7 @@ private void removePlayerData(UUID playerId) {
                 updateItemLore(betSpotSlot, BlackjackWagerLedger.total(increments));
             }
 
+            StakeLedger.end(plugin, playerId, internalName, lastBet, lastBet);
             reportRefundDisposition(player, addWagerToInventory(
                 player, lastBet, PayoutMessages.serverRestartRefundContext("Blackjack")));
 
@@ -7959,6 +7966,7 @@ private void payInsuranceWinners() {
         // The dealer's books close here, before delivery -- delivery may
         // still bank or queue the amount, but the dealer has already paid it.
         settleInsuranceBudget(playerId, org.nc.nccasino.budget.Money.of(payout));
+        StakeLedger.end(plugin, playerId, internalName, stake, payout);
         Player player = Bukkit.getPlayer(playerId);
         boolean online = player != null && player.isOnline();
         if (!online) {
@@ -7989,10 +7997,12 @@ private void payInsuranceWinners() {
 
 /** Messaging only -- the stake was already debited when insurance was taken, so "forfeiting" it just means not paying it back. */
 private void forfeitInsuranceStakes() {
-    for (UUID playerId : insuranceStakes.keySet()) {
+    for (Map.Entry<UUID, Double> insured : insuranceStakes.entrySet()) {
+        UUID playerId = insured.getKey();
         // The dealer keeps the stake it already holds; release the
         // reservation with nothing paid, regardless of online state.
         settleInsuranceBudget(playerId, org.nc.nccasino.budget.Money.ZERO);
+        StakeLedger.end(plugin, playerId, internalName, insured.getValue(), 0);
         Player player = Bukkit.getPlayer(playerId);
         if (player == null) {
             continue;
@@ -8741,6 +8751,8 @@ private double settleHandOutcome(UUID playerId, BlackjackHand hand, BlackjackOut
     // win, 1x for a push (the wager back), 0x for a loss/bust.
     settleHandBudget(hand, org.nc.nccasino.budget.Money.of(
         decidedItemPayout != null ? decidedItemPayout : rawPayout));
+    StakeLedger.end(plugin, playerId, internalName, hand.getWager(),
+        decidedItemPayout != null ? decidedItemPayout : rawPayout);
     switch (outcome) {
         case BLACKJACK: {
             if (online) {
@@ -10076,6 +10088,7 @@ public void delete() {
         if (reason == ExitReason.PLUGIN_DISABLE) {
             // The server is shutting down -- never hand items/deposit
             // directly here regardless of online state, always queue.
+            StakeLedger.end(plugin, playerId, internalName, total, total);
             queuePendingRefund(playerId, total);
         } else {
             refundRoundDebit(playerId, total, null);

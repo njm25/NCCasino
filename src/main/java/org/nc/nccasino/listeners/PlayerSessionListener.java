@@ -124,6 +124,10 @@ public class PlayerSessionListener implements Listener {
         // quit or kick alike: it's about releasing a UI lock, not wager
         // compensation, so it must not depend on ExitReason.
         clearAdminAndInteractionState(event.getPlayer(), playerId);
+
+        if (plugin.getStakeLedger() != null) {
+            plugin.getStakeLedger().playerLeft(playerId);
+        }
     }
 
     /**
@@ -152,6 +156,10 @@ public class PlayerSessionListener implements Listener {
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
+        if (plugin.getStakeLedger() != null) {
+            // First: a round a crash cut off becomes a pending payout, delivered right below.
+            plugin.getStakeLedger().playerPresent(event.getPlayer(), true);
+        }
         deliverOwedWinnings(event.getPlayer());
     }
 

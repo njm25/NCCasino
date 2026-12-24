@@ -9,6 +9,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.nc.nccasino.Nccasino;
+import org.nc.nccasino.payout.StakeLedger;
 
 public class StandardItemCurrencyProvider implements CurrencyProvider {
 	private final Nccasino plugin;
@@ -106,6 +107,10 @@ public class StandardItemCurrencyProvider implements CurrencyProvider {
 			// Refused part-way: the caller gets nothing it can keep, so hand
 			// everything back and report only what could not be restored.
 			return restoreTaken(player, internalName, inv, mat, takenSlots, takenStacks);
+		}
+		StakeLedger ledger = StakeLedger.of(plugin);
+		if (ledger != null && remaining == 0) {
+			ledger.staked(player, internalName, amount);
 		}
 		return amount - remaining;
 	}

@@ -39,6 +39,7 @@ import org.nc.nccasino.helpers.SoundHelper;
 import org.nc.nccasino.objects.Pair;
 import org.nc.nccasino.helpers.Preferences;
 import org.nc.nccasino.payout.PayoutMessages;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.payout.PendingPayout;
 import org.nc.nccasino.session.ExitReason;
 import org.nc.nccasino.session.GameTerminationPolicy;
@@ -2050,6 +2051,10 @@ private void fillDecorativeSlots(int[] slots, Material material) {
         case FORFEIT:
             pendingOnlineDeposits.remove(terminatedPlayerId);
             if (knownPayoutPending && plugin.getDealerBudgetService() != null) {
+                StakeLedger ledger = StakeLedger.of(plugin);
+                if (ledger != null && !plugin.getDealerBudgetService().isUnlimited(internalName)) {
+                    ledger.dealerBooked(terminatedPlayerId, internalName, null, java.math.BigDecimal.valueOf(pendingDeposit));
+                }
                 // The win was settled against the dealer when the ball landed;
                 // the kick forfeits it before the deposit, so the dealer keeps it.
                 plugin.getDealerBudgetService().returnUndeliveredPayout(
@@ -2059,6 +2064,7 @@ private void fillDecorativeSlots(int[] slots, Material material) {
             break;
         case QUEUE_KNOWN_PAYOUT:
             pendingOnlineDeposits.remove(terminatedPlayerId);
+            StakeLedger.endAll(plugin, terminatedPlayerId, internalName, pendingDeposit);
             queueKnownWinPayout(terminatedPlayerId, pendingDeposit, reason);
             finalizeRoundResolution(terminatedPlayerId);
             break;
@@ -2152,6 +2158,7 @@ private void fillDecorativeSlots(int[] slots, Material material) {
             // open forever with no round resolution left to close it.
             bt.releasePortfolioForExternalResolution((long) total);
         }
+        StakeLedger.end(plugin, playerId, internalName, total, total);
 
         Material currencyMaterial = plugin.getCurrency(internalName);
         PendingPayout payout = PendingPayout.create(
@@ -2183,6 +2190,7 @@ private void fillDecorativeSlots(int[] slots, Material material) {
             bt.releasePortfolioForExternalResolution(0);
             bt.cleanupListener();
         }
+        StakeLedger.endAll(plugin, playerId, internalName, 0);
     }
 
     /**

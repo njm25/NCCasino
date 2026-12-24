@@ -2,6 +2,8 @@ package org.nc.nccasino.proof;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.math.BigDecimal;
@@ -13,7 +15,7 @@ import java.util.UUID;
 
 import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
-import org.junit.jupiter.api.Tag;
+import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.nc.nccasino.budget.Commitment;
@@ -24,6 +26,7 @@ import org.nc.nccasino.budget.Money;
 import org.nc.nccasino.currency.CurrencyMode;
 import org.nc.nccasino.payout.BankedCurrency;
 import org.nc.nccasino.payout.PendingPayoutStore;
+import org.nc.nccasino.payout.StakeLedger;
 
 /**
  * Crash recovery (P3/B11, BR2), simulated: the budget file is left exactly as
@@ -46,6 +49,34 @@ class CrashRecoveryProofTest {
         return new DealerBudgetService(env.plugin, store);
     }
 
+    /** The player's own data as the server saved it with the inventory, plus the ledger the bets are written to. */
+    private Player bettor(MinesSlotsProofEnv env, UUID id) {
+        Player player = mock(Player.class);
+        when(player.getUniqueId()).thenReturn(id);
+        when(player.getName()).thenReturn("bettor");
+        org.bukkit.persistence.PersistentDataContainer data = AdminLifecycleProofTest.mapPdc();
+        when(player.getPersistentDataContainer()).thenReturn(data);
+        newLedger(env);
+        return player;
+    }
+
+    private static void newLedger(MinesSlotsProofEnv env) {
+        StakeLedger ledger = new StakeLedger(env.plugin);
+        when(env.plugin.getStakeLedger()).thenReturn(ledger);
+    }
+
+    /** What onEnable and the next join do: close the old reservations, then settle what the player left open. */
+    private PendingPayoutStore restart(MinesSlotsProofEnv env, DealerBudgetStore restarted, Player player, List<String> lines) {
+        when(env.plugin.getDealerBudgetService()).thenReturn(new DealerBudgetService(env.plugin, restarted));
+        env.plugin.getStakeLedger().close();
+        newLedger(env);
+        lines.addAll(restarted.closeReservationsFromEarlierRuns());
+        PendingPayoutStore pending = new PendingPayoutStore(env.plugin);
+        when(env.plugin.getPendingPayoutStore()).thenReturn(pending);
+        env.plugin.getStakeLedger().playerPresent(player, true);
+        return pending;
+    }
+
     /**
      * BR2: the round settled with a 40 win; the intent write landed, the
      * process died before the removal write and before delivery. Startup
@@ -53,14 +84,18 @@ class CrashRecoveryProofTest {
      * player.
      */
     @Test
-    @Tag("known-issue") // the file cannot tell "never paid" from "paid, removal not saved"; owing it could pay twice
     void anAwardedWinFoundAtStartupIsOwedToThePlayer() throws Exception {
         try (MinesSlotsProofEnv env = new MinesSlotsProofEnv(dataFolder, CurrencyMode.STANDARD, Material.EMERALD)) {
             DealerBudgetStore store = new DealerBudgetStore(env.plugin);
             UUID player = UUID.randomUUID();
-            Commitment c = limited(env, store).reserve("slots", player, "Slots", "s-spin-1", EMERALD, Exposure.of(10, 50));
+            Player bettor = bettor(env, player);
+            DealerBudgetService budget = limited(env, store);
+            when(env.plugin.getDealerBudgetService()).thenReturn(budget);
+            Commitment c = budget.reserve("slots", player, "Slots", "s-spin-1", EMERALD, Exposure.of(10, 50));
             assertTrue(c.isAccepted(), "precondition: reserved");
             BigDecimal before = store.liveBalance("slots");
+            env.plugin.getStakeLedger().staked(bettor, "slots", 10);
+            env.plugin.getStakeLedger().dealerBooked(player, "slots", c.reservation().id(), Money.of(-30)); // written just before settle()'s first write
 
             // Crash right after settle()'s first write (DealerBudgetStore.java:861-868): the reservation now carries its intent.
             File file = new File(dataFolder, "data/dealer-budgets.yml");
@@ -78,12 +113,12 @@ class CrashRecoveryProofTest {
             yaml.save(file);
 
             DealerBudgetStore restarted = new DealerBudgetStore(env.plugin);
-            List<String> lines = restarted.closeReservationsFromEarlierRuns();
-            PendingPayoutStore pending = new PendingPayoutStore(env.plugin);
+            List<String> lines = new ArrayList<>();
+            PendingPayoutStore pending = restart(env, restarted, bettor, lines);
             BigDecimal after = restarted.liveBalance("slots");
             // 10c escrow model: of the awarded 40, the 10 stake comes back out of escrow and only the net 30 is the dealer's.
             assertEquals(0, Money.of(30).compareTo(Money.subtract(before, after)), "precondition: the dealer was debited the net 30 at startup");
-            assertEquals(1, pending.getPending(player).size(),
+            assertEquals(40.0, owed(pending, player),
                 "BUG BR2: startup debited the dealer the awarded 40 (" + Money.store(before) + " -> " + Money.store(after)
                     + ") but queued nothing for the player; only a console line: " + lines);
         }
@@ -95,22 +130,29 @@ class CrashRecoveryProofTest {
      * at 0, the dealer keeps the stake, and nothing is owed to the player.
      */
     @Test
-    @Tag("known-issue") // the reservation is saved before the stake is taken; returning it could pay a stake never taken
     void aStakeTakenBeforeACrashIsReturnedOrOwed() throws Exception {
         try (MinesSlotsProofEnv env = new MinesSlotsProofEnv(dataFolder, CurrencyMode.STANDARD, Material.EMERALD)) {
             DealerBudgetStore store = new DealerBudgetStore(env.plugin);
             UUID player = UUID.randomUUID();
-            Commitment c = limited(env, store).reserve("slots", player, "Slots", "s-spin-1", EMERALD, Exposure.of(10, 50));
+            Player bettor = bettor(env, player);
+            DealerBudgetService budget = limited(env, store);
+            when(env.plugin.getDealerBudgetService()).thenReturn(budget);
+            Commitment c = budget.reserve("slots", player, "Slots", "s-spin-1", EMERALD, Exposure.of(10, 50));
             assertTrue(c.isAccepted(), "precondition: reserved");
-            // (the 10 is debited from the player right after, SlotsSpinController.java:311; then the crash)
+            env.plugin.getStakeLedger().staked(bettor, "slots", 10); // debited in the same tick, saved with the player; then the crash
 
             DealerBudgetStore restarted = new DealerBudgetStore(env.plugin);
-            List<String> lines = restarted.closeReservationsFromEarlierRuns();
-            PendingPayoutStore pending = new PendingPayoutStore(env.plugin);
-            assertEquals(1, pending.getPending(player).size(),
+            List<String> lines = new ArrayList<>();
+            PendingPayoutStore pending = restart(env, restarted, bettor, lines);
+            assertEquals(0, Money.of(1000).compareTo(restarted.liveBalance("slots")), "the dealer is back at the balance from before the bet");
+            assertEquals(10.0, owed(pending, player),
                 "BUG P3/B11: after a crash mid-spin the 10 stake stays with the LIMITED dealer (balance "
                     + Money.store(restarted.liveBalance("slots")) + ") and nothing is owed to the player; console: " + lines
                     + " (an UNLIMITED dealer keeps no record at all)");
         }
+    }
+
+    private static double owed(PendingPayoutStore pending, UUID player) {
+        return pending.getPending(player).stream().mapToDouble(org.nc.nccasino.payout.PendingPayout::amount).sum();
     }
 }

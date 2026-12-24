@@ -4,6 +4,7 @@ import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.nc.nccasino.Nccasino;
+import org.nc.nccasino.payout.StakeLedger;
 
 import net.milkbowl.vault.economy.Economy;
 import net.milkbowl.vault.economy.EconomyResponse;
@@ -75,6 +76,11 @@ public class VaultCurrencyProvider implements CurrencyProvider {
 			return 0;
 		}
 
+		StakeLedger ledger = StakeLedger.of(plugin);
+		BigDecimal wager = BigDecimal.valueOf(amount);
+		if (ledger != null) {
+			ledger.withdrawing(player, internalName, wager);
+		}
 		EconomyResponse resp;
 		try {
 			resp = economy.withdrawPlayer(player, (double) amount);
@@ -83,7 +89,13 @@ public class VaultCurrencyProvider implements CurrencyProvider {
 			return 0;
 		}
 		if (resp != null && resp.transactionSuccess()) {
+			if (ledger != null) {
+				ledger.staked(player, internalName, wager);
+			}
 			return amount;
+		}
+		if (ledger != null) {
+			ledger.notWithdrawn(player);
 		}
 
 		warnOnce(internalName, "withdraw", "Vault withdraw failed for dealer '" + internalName + "': " + (resp != null ? resp.errorMessage : "unknown error"));
@@ -134,6 +146,10 @@ public class VaultCurrencyProvider implements CurrencyProvider {
 			return false;
 		}
 		if (resp != null && resp.transactionSuccess()) {
+			StakeLedger ledger = StakeLedger.of(plugin);
+			if (ledger != null) {
+				ledger.deposited(player);
+			}
 			return true;
 		}
 
@@ -178,6 +194,10 @@ public class VaultCurrencyProvider implements CurrencyProvider {
 		if (bal == null || bal.compareTo(amount) < 0) {
 			return false;
 		}
+		StakeLedger ledger = StakeLedger.of(plugin);
+		if (ledger != null) {
+			ledger.withdrawing(player, internalName, amount);
+		}
 		EconomyResponse resp;
 		try {
 			resp = economy.withdrawPlayer(player, amount.doubleValue());
@@ -186,7 +206,13 @@ public class VaultCurrencyProvider implements CurrencyProvider {
 			return false;
 		}
 		if (resp != null && resp.transactionSuccess()) {
+			if (ledger != null) {
+				ledger.staked(player, internalName, amount);
+			}
 			return true;
+		}
+		if (ledger != null) {
+			ledger.notWithdrawn(player);
 		}
 		warnOnce(internalName, "withdraw", "Vault withdraw failed for dealer '" + internalName + "': " + (resp != null ? resp.errorMessage : "unknown error"));
 		return false;

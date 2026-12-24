@@ -17,6 +17,7 @@ import org.nc.nccasino.entities.Client;
 import org.nc.nccasino.entities.Server;
 import org.nc.nccasino.helpers.SoundHelper;
 import org.nc.nccasino.payout.PayoutMessages;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.payout.PendingPayout;
 import org.nc.nccasino.session.ExitReason;
 import org.nc.nccasino.session.SessionRegistry;
@@ -477,6 +478,11 @@ public class CoinFlipServer extends Server {
             chainWins = 0;
             exitSettlementPending = false;
             playerPick = null;
+            StakeLedger ledger = StakeLedger.of(plugin);
+            if (!isPve() && ledger != null) {
+                // The winner is paid with the other player's stake, so both files must show it gone.
+                ledger.savePlayers(currencyMode, freshPlayer(chairOneOccupant), freshPlayer(chairTwoOccupant));
+            }
             startTimer();
         }
 
@@ -678,6 +684,33 @@ public class CoinFlipServer extends Server {
             cashOut(playerId);
         }
 
+        private Player freshPlayer(Player seated) {
+            return seated == null ? null : Bukkit.getPlayer(seated.getUniqueId());
+        }
+
+        /**
+         * Ends both seats' stakes in the open-stake ledger, just before any
+         * payout moves. A kicked player gets nothing, whatever the result.
+         *
+         * @param payoutOne what the player in chair one is about to be given
+         */
+        private void endStakes(Player one, double payoutOne, Player two, double payoutTwo, double stake) {
+            StakeLedger ledger = StakeLedger.of(plugin);
+            if (ledger == null) {
+                return;
+            }
+            double paidOne = one == null || forfeited.contains(one.getUniqueId()) ? 0 : payoutOne;
+            double paidTwo = two == null || forfeited.contains(two.getUniqueId()) ? 0 : payoutTwo;
+            if (isPve()) {
+                if (one != null && !forfeited.contains(one.getUniqueId())) {
+                    ledger.settled(one.getUniqueId(), internalName, stake, paidOne);
+                }
+                return;
+            }
+            ledger.settledPvp(one == null ? null : one.getUniqueId(), paidOne,
+                two == null ? null : two.getUniqueId(), paidTwo, internalName, stake);
+        }
+
         /** Authoritative PvE cash-out shared by clicks, mode-switch checkpoints, and disconnect settlement. */
         private void cashOut(UUID playerId) {
             if (!isPve() || !gameActive) return;
@@ -698,6 +731,7 @@ public class CoinFlipServer extends Server {
             timeLeft = 0;
             cancelCountdown();
 
+            endStakes(chairOneOccupant, payout, null, 0, wager);
             if (payout > 0 && !forfeited.contains(playerId)) {
                 Player onlinePlayer = Bukkit.getPlayer(playerId);
                 if (onlinePlayer != null && onlinePlayer.isOnline()) {
@@ -762,6 +796,8 @@ public class CoinFlipServer extends Server {
             playerPick = null;
             timeLeft = 0;
             cancelCountdown();
+            boolean oneWins = isPve() ? pveWin : winner == 0;
+            endStakes(payoutOne, oneWins ? payout : 0, payoutTwo, !isPve() && winner != 0 ? payout : 0, wager);
             handlePayout(payoutOne, payoutTwo, payout, winner, wager, pveWin, capped);
             if (payoutOne != null) {
                 clearRidingSession(payoutOne.getUniqueId());
@@ -915,6 +951,7 @@ public class CoinFlipServer extends Server {
             double payout = ChainPot.toAmount(pot, currencyMode);
             long stakePot = isPve() ? pot : pot / 2;
             double stake = ChainPot.toAmount(stakePot, currencyMode);
+            double wager = ChainPot.toAmount(originalWager, currencyMode);
             Integer winner = committedWinner;
             Integer pick = playerPick;
             Player payoutOne = chairOneOccupant;
@@ -942,6 +979,8 @@ public class CoinFlipServer extends Server {
                 if (isPve()) {
                     settleBudget(org.nc.nccasino.budget.Money.of(ChainPot.toMoney(winnerPot, currencyMode)));
                 }
+                double wonOne = isPve() ? ChainPot.toAmount(winnerPot, currencyMode) : winner == 0 ? payout : 0;
+                endStakes(payoutOne, wonOne, payoutTwo, !isPve() && winner != 0 ? payout : 0, wager);
                 if (isPve()) {
                     if (payoutOne != null && !forfeited.contains(payoutOne.getUniqueId())) {
                         if (pveWin) {
@@ -994,6 +1033,7 @@ public class CoinFlipServer extends Server {
                 if (isPve()) {
                     settleBudget(org.nc.nccasino.budget.Money.of(ChainPot.toMoney(stakePot, currencyMode)));
                 }
+                endStakes(payoutOne, stake, payoutTwo, stake, wager);
                 if (payoutOne != null && stake > 0 && !forfeited.contains(payoutOne.getUniqueId())) {
                     queuePendingPayout(payoutOne.getUniqueId(), stake, PayoutMessages.serverRestartRefundContext("Coin Flip"));
                 }
@@ -1028,6 +1068,7 @@ public class CoinFlipServer extends Server {
             if (gameActive) {
                 if (isPve()) {
                     settleBudget(org.nc.nccasino.budget.Money.ZERO);
+                    endStakes(chairOneOccupant, 0, null, 0, ChainPot.toAmount(originalWager, currencyMode));
                 }
                 forfeited.add(playerId);
                 if (isPve() && owningPlayerId.equals(playerId)) {
@@ -1044,6 +1085,7 @@ public class CoinFlipServer extends Server {
             }
 
             forfeited.remove(playerId);
+            StakeLedger.endAll(plugin, playerId, internalName, 0);
 
             if (chairOneOccupant != null && chairOneOccupant.getUniqueId().equals(playerId)) {
                 if (chairTwoOccupant != null) {

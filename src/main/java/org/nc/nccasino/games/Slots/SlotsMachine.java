@@ -26,6 +26,7 @@ import org.nc.nccasino.entities.DealerInventory;
 import org.nc.nccasino.helpers.Preferences;
 import org.nc.nccasino.helpers.SoundHelper;
 import org.nc.nccasino.payout.BankedCurrency;
+import org.nc.nccasino.payout.StakeLedger;
 import org.nc.nccasino.payout.ItemDeliveryOutcome;
 import org.nc.nccasino.payout.OverflowBankService;
 import org.nc.nccasino.payout.PayoutMessages;
@@ -4363,10 +4364,11 @@ public class SlotsMachine extends DealerInventory implements TerminableSession {
         @Override
         public void settle(Commitment commitment, long payout) {
             DealerBudgetService budget = plugin.getDealerBudgetService();
-            if (budget == null || commitment == null) {
-                return;
+            if (budget != null && commitment != null) {
+                budget.settle(internalName, commitment, Money.of(payout));
             }
-            budget.settle(internalName, commitment, Money.of(payout));
+            // A machine holds one stake at a time, and this runs just before its payout is delivered.
+            StakeLedger.endAll(plugin, playerId, internalName, payout);
         }
     }
 
