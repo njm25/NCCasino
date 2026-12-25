@@ -16,9 +16,9 @@ public final class MinecraftVersion {
     private MinecraftVersion() {
     }
 
-    /** From 26.2 on, Minecraft no longer lets some mobs be babies. */
-    public static boolean isAtLeast26_2() {
-        return isAtLeast(Bukkit.getServer() == null ? null : Bukkit.getBukkitVersion(), 26, 2);
+    /** From 26.1 on, Minecraft no longer lets the camel husk be a baby. */
+    public static boolean isAtLeast26_1() {
+        return isAtLeast(Bukkit.getServer() == null ? null : Bukkit.getBukkitVersion(), 26, 1);
     }
 
     /** False for a version that can't be read. */

@@ -62,10 +62,10 @@ class SulfurCubesTest {
 
     @Test
     void mobsThatAreNeverBabiesGetNoAgeButton() {
-        for (String type : new String[] {"CAMEL_HUSK", "ZOMBIE_NAUTILUS"}) {
-            assertFalse(MobAges.canChange(mob(SulfurCube.class, type), true));
-            assertTrue(MobAges.canChange(mob(SulfurCube.class, type), false), "a baby until 26.2");
-        }
+        assertFalse(MobAges.canChange(mob(SulfurCube.class, "CAMEL_HUSK"), true));
+        assertTrue(MobAges.canChange(mob(SulfurCube.class, "CAMEL_HUSK"), false), "a baby until 26.1");
+        assertFalse(MobAges.canChange(mob(SulfurCube.class, "ZOMBIE_NAUTILUS"), true));
+        assertFalse(MobAges.canChange(mob(SulfurCube.class, "ZOMBIE_NAUTILUS"), false));
         assertFalse(MobAges.canChange(mob(SulfurCube.class, "PARROT")));
         assertTrue(MobAges.canChange(mob(SulfurCube.class, "CAMEL")));
         assertTrue(MobAges.canChange(mob(SulfurCube.class, "SULFUR_CUBE")));
