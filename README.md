@@ -28,7 +28,7 @@ Blackjack, Roulette, Baccarat, Mines, Dragon Descent, Coin Flip (against another
    - New options are added to your existing `config.yml`, and a backup of the old file is saved next to it. `config.reference.yml` explains every option.
    - Old full language files are moved to `lang/legacy-backup-<date>/`; NCCasino uses its built-in translations.
 
-A full restart is the safest way to update. `/reload` and `/ncc reload` are supported too: seated players get their stakes back, and repeated reloads no longer use up the server's memory. A crash (not a normal stop) can't finish rounds in progress: item stakes and winnings follow the last world save, and Vault stakes of an unfinished round are lost.
+A full restart is the safest way to update. `/reload` and `/ncc reload` are supported too: seated players get their stakes back, and repeated reloads no longer use up the server's memory. A crash (not a normal stop) can't finish rounds in progress. When a player next joins, stakes of an unfinished round are given back, and a result that was already recorded is paid if it was still owed. Nothing is paid twice: items follow the player's last save. For Vault money, the plugin compares the balance with the one right after the bet; if the economy plugin may have lost the withdrawal, the stake is not given back, and the console names the player, the dealer and the amount. Two things can still be lost: a Vault payout at the very moment of the crash (also named in the console when the plugin can tell), and about the last second of records in a power cut.
 
 ## Commands
 
