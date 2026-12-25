@@ -644,7 +644,7 @@ public class JockeyOptionsMenu extends Menu {
     }
 
     private String getCurrentSizeOrAge(Mob mob) {
-        if (mob instanceof Ageable ageable) {
+        if (MobAges.canChange(mob) && mob instanceof Ageable ageable) {
             return text("jockey-options.current", "value", text(ageable.isAdult() ? "mob-settings.adult" : "mob-settings.baby"));
         } else if (CubeMobs.isCube(mob)) {
             return text("jockey-options.current-size", "value", CubeMobs.size(mob));

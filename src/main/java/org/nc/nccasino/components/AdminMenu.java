@@ -29,7 +29,6 @@ import org.bukkit.entity.Frog;
 import org.bukkit.entity.Horse;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Llama;
-import org.bukkit.entity.MagmaCube;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.MushroomCow;
 import org.bukkit.entity.Panda;
@@ -37,7 +36,6 @@ import org.bukkit.entity.Parrot;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Rabbit;
 import org.bukkit.entity.Sheep;
-import org.bukkit.entity.Slime;
 import org.bukkit.entity.TropicalFish;
 import org.bukkit.entity.Villager;
 import org.bukkit.entity.ZombieVillager;
@@ -55,7 +53,7 @@ import org.nc.nccasino.currency.DealerCurrencySnapshot;
 import org.nc.nccasino.payout.PayoutMessages;
 import org.nc.nccasino.helpers.CopperGolemState;
 import org.nc.nccasino.helpers.MobAges;
-import org.nc.nccasino.helpers.SulfurCubes;
+import org.nc.nccasino.helpers.CubeMobs;
 import org.nc.nccasino.helpers.VariantNames;
 import org.nc.nccasino.helpers.StoreFile;
 import org.nc.nccasino.Nccasino;
@@ -2102,10 +2100,8 @@ public class AdminMenu extends Menu {
     }
 
     private String getCurrentSizeOrAge(Mob mob) {
-    if (mob instanceof Slime slime && !(mob instanceof MagmaCube) && !SulfurCubes.is(mob)) {
-        return text("admin.size-lore", "value", slime.getSize());
-    } else if (mob instanceof MagmaCube magmaCube) {
-        return text("admin.size-lore", "value", magmaCube.getSize());
+    if (CubeMobs.isCube(mob)) {
+        return text("admin.size-lore", "value", CubeMobs.size(mob));
     } else if (mob instanceof org.bukkit.entity.Ageable ageable && MobAges.canChange(mob)) {
         return text(
             "admin.age-lore",

@@ -4,6 +4,7 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.Ageable;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Mob;
 import org.bukkit.inventory.EquipmentSlot;
@@ -24,7 +25,8 @@ public final class SulfurCubes {
     }
 
     public static boolean is(Entity entity) {
-        return entity.getType().name().equals("SULFUR_CUBE");
+        EntityType type = entity.getType();
+        return type != null && type.name().equals("SULFUR_CUBE");
     }
 
     /** Minecraft sizes a cube when it spawns, not when a plugin changes its age. */

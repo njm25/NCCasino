@@ -7,12 +7,10 @@ import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LivingEntity;
-import org.bukkit.entity.MagmaCube;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.Panda;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Shulker;
-import org.bukkit.entity.Slime;
 import org.bukkit.entity.Villager;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
@@ -32,7 +30,7 @@ import org.nc.nccasino.games.Mines.MinesInventory;
 import org.nc.nccasino.games.Roulette.RouletteInventory;
 import org.nc.nccasino.games.Slots.SlotsInventory;
 import org.nc.nccasino.helpers.AttributeHelper;
-import org.nc.nccasino.helpers.SulfurCubes;
+import org.nc.nccasino.helpers.CubeMobs;
 import org.nc.nccasino.integrations.CitizensDealerSupport;
 
 import java.util.HashMap;
@@ -121,11 +119,8 @@ public class Dealer {
             ((Villager) mob).setProfession(Villager.Profession.NONE);
             //mob.setAI(true);
         }
-        if (mob instanceof Slime && !SulfurCubes.is(mob)){
-            ((Slime)mob).setSize(3);
-        }
-        if (mob instanceof MagmaCube){
-            ((MagmaCube)mob).setSize(3);
+        if (CubeMobs.isCube(mob)){
+            CubeMobs.setSize(mob, 3);
         }
         if (mob instanceof Panda ){
             ((Panda)mob).setMainGene(Panda.Gene.NORMAL);

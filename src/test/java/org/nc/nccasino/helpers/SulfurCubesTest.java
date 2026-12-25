@@ -6,7 +6,9 @@ import org.bukkit.World;
 import org.bukkit.entity.Ageable;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Item;
+import org.bukkit.entity.MagmaCube;
 import org.bukkit.entity.Mob;
+import org.bukkit.entity.Slime;
 import org.bukkit.inventory.EntityEquipment;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
@@ -26,6 +28,13 @@ import static org.mockito.Mockito.when;
 class SulfurCubesTest {
     public interface SulfurCube extends Mob, Ageable {
         void setSize(int size);
+    }
+
+    /** Spigot 26.2 and up make every cube ageable, and may count the sulfur cube as a slime. */
+    public interface AgeableSlime extends Slime, Ageable {
+    }
+
+    public interface AgeableMagmaCube extends MagmaCube, Ageable {
     }
 
     private static <T extends Mob> T mob(Class<T> kind, String type) {
@@ -59,6 +68,17 @@ class SulfurCubesTest {
         assertTrue(MobAges.canChange(mob(SulfurCube.class, "CAMEL")));
         assertTrue(MobAges.canChange(mob(SulfurCube.class, "SULFUR_CUBE")));
         assertFalse(MobAges.canChange(mob(Mob.class, "CREAKING")));
+    }
+
+    @Test
+    void aCubeWithASizeGetsTheSizeButtonEvenWhenItIsAgeable() {
+        for (Mob cube : new Mob[] {mob(AgeableSlime.class, "SLIME"), mob(AgeableMagmaCube.class, "MAGMA_CUBE")}) {
+            assertTrue(CubeMobs.isCube(cube));
+            assertFalse(MobAges.canChange(cube));
+        }
+        AgeableSlime sulfurCube = mob(AgeableSlime.class, "SULFUR_CUBE");
+        assertFalse(CubeMobs.isCube(sulfurCube));
+        assertTrue(MobAges.canChange(sulfurCube));
     }
 
     @Test
