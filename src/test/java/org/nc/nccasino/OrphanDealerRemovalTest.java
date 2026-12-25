@@ -1,10 +1,14 @@
 package org.nc.nccasino;
 
+import org.bukkit.Bukkit;
+import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitScheduler;
+import org.bukkit.scheduler.BukkitTask;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -12,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+import org.mockito.stubbing.Answer;
 import org.nc.nccasino.commands.DeleteCommand;
 import org.nc.nccasino.localization.LocalizationService;
 
@@ -25,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doCallRealMethod;
@@ -151,6 +157,97 @@ class OrphanDealerRemovalTest {
 
         assertTrue(config.contains("dealers.orphan"));
         verify(sender, never()).sendMessage(anyString());
+    }
+
+    // ---- in config.yml but not in dealers.yaml ----------------------------------
+
+    /** Runs /ncc delete with the real executeOnDealer; scheduled tasks run at once. */
+    private Player delete(String name, World... loaded) {
+        Player sender = senderDeleting(name);
+        doCallRealMethod().when(plugin).executeOnDealer(anyString(), any(), any());
+        BukkitScheduler scheduler = mock(BukkitScheduler.class);
+        Answer<BukkitTask> now = call -> {
+            call.getArgument(1, Runnable.class).run();
+            return null;
+        };
+        when(scheduler.runTask(any(), any(Runnable.class))).thenAnswer(now);
+        when(scheduler.runTaskAsynchronously(any(), any(Runnable.class))).thenAnswer(now);
+        when(scheduler.runTaskLater(any(), any(Runnable.class), anyLong())).thenAnswer(now);
+        try (MockedStatic<Bukkit> bukkit = Mockito.mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::getScheduler).thenReturn(scheduler);
+            bukkit.when(Bukkit::getLogger).thenReturn(Logger.getLogger("OrphanDealerRemovalTest"));
+            for (World world : loaded) {
+                String worldName = world.getName();
+                bukkit.when(() -> Bukkit.getWorld(worldName)).thenReturn(world);
+            }
+            new DeleteCommand(plugin).execute(sender, new String[] {"delete", name});
+        }
+        return sender;
+    }
+
+    @Test
+    void deleteClearsANameThatIsOnlyInTheConfigAndTellsTheAdmin() {
+        config.set("dealers.stuck.game", "Mines");
+
+        Player sender = delete("stuck");
+
+        assertFalse(config.contains("dealers.stuck"), "the name can be used again");
+        verify(plugin).saveConfig();
+        verify(sender).sendMessage("deleted stuck");
+        assertTrue(config.contains("dealers.keeper.game"));
+        assertTrue(dealersOnDisk().contains("dealers.keeper"));
+    }
+
+    @Test
+    void deleteClearsAStuckNameWhenThereIsNoDealersFileAtAll() {
+        assertTrue(dealersFile.delete());
+
+        Player sender = delete("orphan");
+
+        assertFalse(config.contains("dealers.orphan"));
+        verify(sender).sendMessage("deleted orphan");
+    }
+
+    @Test
+    void deleteKeepsADealerWhoseWorldIsNotLoaded() {
+        Player sender = delete("orphan");
+
+        assertTrue(config.contains("dealers.orphan.game"));
+        assertTrue(dealersOnDisk().contains("dealers.orphan"));
+        verify(plugin, never()).saveConfig();
+        verify(sender, never()).sendMessage(anyString());
+    }
+
+    @Test
+    void deleteKeepsADealerWhoseChunkDoesNotLoad() {
+        World world = mock(World.class);
+        when(world.getName()).thenReturn("world");
+
+        Player sender = delete("orphan", world);
+
+        assertTrue(config.contains("dealers.orphan.game"));
+        assertTrue(dealersOnDisk().contains("dealers.orphan"));
+        verify(sender, never()).sendMessage(anyString());
+    }
+
+    @Test
+    void deleteKeepsEveryDealerWhileDealersYamlCannotBeRead() throws Exception {
+        String broken = "dealers:\n  orphan: [unclosed\n  keeper:\n    world: world\n";
+        Files.writeString(dealersFile.toPath(), broken, StandardCharsets.UTF_8);
+
+        Player sender = delete("orphan");
+
+        assertTrue(config.contains("dealers.orphan.game"), "its location is unknown, not gone");
+        assertEquals(broken, Files.readString(dealersFile.toPath(), StandardCharsets.UTF_8));
+        verify(sender, never()).sendMessage(anyString());
+    }
+
+    @Test
+    void deleteDoesNotReportAnUnknownNameAsDeleted() {
+        Player sender = delete("nosuch");
+
+        verify(sender, never()).sendMessage(anyString());
+        verify(plugin, never()).saveConfig();
     }
 
     private Player senderDeleting(String name) {

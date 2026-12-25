@@ -1408,7 +1408,10 @@ public final class Nccasino extends JavaPlugin implements Listener {
      * Runs {@code action} once the named dealer's body is found, loading its
      * chunk if needed. If the chunk's entities have loaded and the body still
      * isn't there, the dealer is an orphan -- records whose mob or NPC is
-     * gone -- and {@code onOrphan} runs instead.
+     * gone -- and {@code onOrphan} runs instead. So is a name config.yml still
+     * holds with no location in dealers.yaml. A dealer whose world or chunk
+     * isn't loaded, or whose location can't be read, may still exist: neither
+     * runs.
      */
     public void executeOnDealer(String internalName, Runnable action, Runnable onOrphan) {
         // A Citizens NPC can walk away from the location saved at bind time.
@@ -1417,12 +1420,21 @@ public final class Nccasino extends JavaPlugin implements Listener {
             Bukkit.getScheduler().runTask(this, action);
             return;
         }
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+        // On the main thread, like every write to dealers.yaml: a half-written
+        // file read here would make an existing dealer look gone.
+        Bukkit.getScheduler().runTask(this, () -> {
             File dealersFile = new File(getDataFolder(), "data/dealers.yaml");
-            FileConfiguration dealersConfig = YamlConfiguration.loadConfiguration(dealersFile); // Reload fresh config
+            FileConfiguration dealersConfig = StoreFile.loadForUpdate(dealersFile, getLogger());
+            if (dealersConfig == null) {
+                getLogger().warning("Dealer '" + internalName + "' was left alone: data/dealers.yaml could not be read.");
+                return;
+            }
 
             if (!dealersConfig.contains("dealers." + internalName)) {
                 getLogger().warning("Dealer '" + internalName + "' not found in YAML.");
+                if (getConfig().contains("dealers." + internalName)) {
+                    onOrphan.run();
+                }
                 return;
             }
 
@@ -1438,25 +1450,22 @@ public final class Nccasino extends JavaPlugin implements Listener {
 
             int chunkX = chunkOf(x);
             int chunkZ = chunkOf(z);
+            world.setChunkForceLoaded(chunkX, chunkZ, true);
 
-            Bukkit.getScheduler().runTask(this, () -> {
-                world.setChunkForceLoaded(chunkX, chunkZ, true);
-
-                whenEntitiesLoaded(world, chunkX, chunkZ, entitiesLoaded -> {
-                    LivingEntity mob = getDealerByInternalName(internalName);
-                    if (mob != null) {
-                        action.run();
-                    } else if (entitiesLoaded) {
-                        onOrphan.run();
-                    } else {
-                        getLogger().warning("Dealer '" + internalName + "' could not be found: its chunk did not load in time. Skipping.");
+            whenEntitiesLoaded(world, chunkX, chunkZ, entitiesLoaded -> {
+                LivingEntity mob = getDealerByInternalName(internalName);
+                if (mob != null) {
+                    action.run();
+                } else if (entitiesLoaded) {
+                    onOrphan.run();
+                } else {
+                    getLogger().warning("Dealer '" + internalName + "' could not be found: its chunk did not load in time. Skipping.");
+                }
+                Bukkit.getScheduler().runTaskLater(this, () -> {
+                    if (world.isChunkForceLoaded(chunkX, chunkZ)) {
+                        world.setChunkForceLoaded(chunkX, chunkZ, false);
                     }
-                    Bukkit.getScheduler().runTaskLater(this, () -> {
-                        if (world.isChunkForceLoaded(chunkX, chunkZ)) {
-                            world.setChunkForceLoaded(chunkX, chunkZ, false);
-                        }
-                    }, 100L);
-                });
+                }, 100L);
             });
         });
     }
