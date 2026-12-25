@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -498,6 +499,85 @@ class StakeLedgerCrashTest {
             return 1;
         }
         return 0;
+    }
+
+    // ---- a bet that stays open for longer than economies usually take to save ---------
+
+    /**
+     * A Vault bet can be open for a long time. Its age says nothing about whether
+     * the economy ever saved the withdrawal, so after a crash the balance decides.
+     */
+    @TestFactory
+    Stream<DynamicTest> anOldOpenVaultBetIsNotRepaidWhenTheEconomyLostTheWithdrawal() {
+        List<DynamicTest> tests = new ArrayList<>();
+        for (boolean limited : new boolean[] {false, true}) {
+            for (boolean rewritten : new boolean[] {false, true}) {
+                String name = (limited ? "limited" : "unlimited") + (rewritten ? ", journal rewritten" : "");
+                tests.add(DynamicTest.dynamicTest("withdrawal lost, " + name, () -> oldBet(limited, rewritten, -1, 0)));
+                tests.add(DynamicTest.dynamicTest("withdrawal saved, " + name, () -> oldBet(limited, rewritten, 0, 0)));
+                tests.add(DynamicTest.dynamicTest("more bet later, both lost, " + name, () -> oldBet(limited, rewritten, -1, 20)));
+                tests.add(DynamicTest.dynamicTest("more bet later, only that lost, " + name, () -> oldBet(limited, rewritten, 0, 20)));
+                tests.add(DynamicTest.dynamicTest("more bet later, all saved, " + name, () -> oldBet(limited, rewritten, 1, 20)));
+            }
+        }
+        return tests.stream();
+    }
+
+    /** @param savedAfter the last bet the economy saved: -1 none, 0 the old one, 1 both */
+    private void oldBet(boolean limited, boolean rewritten, int savedAfter, int more) throws Exception {
+        List<String> logged = new ArrayList<>();
+        try (Server server = new Server(CurrencyMode.VAULT, limited, 36, A)) {
+            server.env.plugin.getLogger().addHandler(new java.util.logging.Handler() {
+                @Override
+                public void publish(java.util.logging.LogRecord line) {
+                    logged.add(line.getMessage());
+                }
+
+                @Override
+                public void flush() { }
+
+                @Override
+                public void close() { }
+            });
+            double house = server.house();
+            server.bet(A, 10);
+            if (savedAfter == 0) {
+                server.saveEconomy();
+            }
+            // What tidy() does once the bet is older than ECONOMY_SAVED_AFTER_MILLIS.
+            Method aged = StakeLedger.class.getDeclaredMethod("vaultSavedBefore", long.class);
+            aged.setAccessible(true);
+            aged.invoke(server.ledger, System.currentTimeMillis() + 1);
+            if (rewritten) {
+                Method rewrite = StakeLedger.class.getDeclaredMethod("rewrite");
+                rewrite.setAccessible(true);
+                rewrite.invoke(server.ledger);
+            }
+            if (more > 0) {
+                server.bet(A, more);
+            }
+            if (savedAfter == 1) {
+                server.saveEconomy();
+            }
+            server.savePlayers();
+            server.ledger.flush();
+            server.restart(snapshotOf(server));
+            if (rewritten) {
+                server.restart(snapshotOf(server)); // killed again before the player is back
+            }
+            server.join(server.people.get(A));
+
+            assertEquals(PURSE, server.owned(A), 1e-6, "the player has what they had before the bet, no more and no less; " + logged);
+            assertEquals(house, server.house(), 1e-6, "the dealer kept nothing of a bet that is back");
+            assertEquals(0, server.ledger.openStake(A, DEALER).signum(), "nothing stays open");
+            double lost = (savedAfter < 0 ? 10 : 0) + (savedAfter < 1 ? more : 0);
+            List<String> doubts = logged.stream().filter(line -> line.contains("was not paid after the crash")).toList();
+            assertEquals(lost > 0 ? 1 : 0, doubts.size(), "the unpaid part is logged once: " + logged);
+            if (lost > 0) {
+                assertTrue(doubts.get(0).contains(A.toString()) && doubts.get(0).contains("'" + DEALER + "'")
+                    && doubts.get(0).contains(" of " + (int) lost), "player, dealer and amount are logged: " + doubts);
+            }
+        }
     }
 
     // ---- player against player ------------------------------------------------------

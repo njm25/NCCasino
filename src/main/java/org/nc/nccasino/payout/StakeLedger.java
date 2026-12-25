@@ -70,7 +70,9 @@ import org.nc.nccasino.currency.CurrencyMode;
  * not pay, and log the player, the dealer and the amount. When the balance on
  * the next join is higher than after the last bet, the economy may have
  * forgotten recent withdrawals. That much is taken off what the casino would
- * still pay, and off what a limited dealer earned from those bets.
+ * still pay, and off what a limited dealer earned from those bets. A bet that
+ * was still open is checked this way however old it is; only finished rounds
+ * count as saved after a while.
  *
  * <p>Main thread only, except {@link #flush}.
  */
@@ -80,7 +82,10 @@ public final class StakeLedger {
     static final int MAX_EVENTS = 2000;
     private static final long MAX_FILE_BYTES = 4L * 1024 * 1024;
     private static final BigDecimal EPSILON = new BigDecimal("0.0005");
-    /** After this long the economy plugin is taken to have saved a Vault movement. */
+    /**
+     * After this long the economy plugin is taken to have saved what a dealer
+     * won or a player was paid. Never assumed for a bet that is still open.
+     */
     static final long ECONOMY_SAVED_AFTER_MILLIS = 10 * 60 * 1000L;
     private static final char BATCH = '\u001e';
 
@@ -705,6 +710,8 @@ public final class StakeLedger {
             old.merge(entry.getKey(), stake.subtract(kept), BigDecimal::add);
         }
         if (unsure) {
+            // What is left can only come from finished rounds the economy may still have forgotten.
+            back = back.min(recentFinishedBets(account));
             back = back.subtract(withholdPending(player, account, back));
             for (Map.Entry<String, BigDecimal> gain : recentGains(account).entrySet()) {
                 BigDecimal part = gain.getValue().min(back);
@@ -866,21 +873,32 @@ public final class StakeLedger {
     /**
      * How much more the player has now than right after the last Vault movement.
      * The economy may have forgotten the withdrawal itself, so this much of an
-     * open stake counts as already back: a refund can never leave the player
-     * with more than they had before the bet. Null when that cannot be told.
+     * open stake counts as already back, however old it is: a refund can never
+     * leave the player with more than they had before the bet. Null when that
+     * cannot be told.
      */
     private BigDecimal alreadyBack(Player player, Account account) {
         BigDecimal balance = balance(player);
         if (balance == null || account.vaultBalance == null) {
             return null;
         }
-        BigDecimal recent = BigDecimal.ZERO;
+        return balance.subtract(account.vaultBalance).max(BigDecimal.ZERO);
+    }
+
+    /** The Vault bets of finished rounds the economy may not have saved yet. */
+    private static BigDecimal recentFinishedBets(Account account) {
+        Map<Pot, BigDecimal> recent = new HashMap<>();
         for (Event event : account.events) {
             if (event.type == Type.TAKE && !event.pot.items() && event.seq > account.vaultSaved) {
-                recent = recent.add(event.stake);
+                recent.merge(event.pot, event.stake, BigDecimal::add);
             }
         }
-        return balance.subtract(account.vaultBalance).max(BigDecimal.ZERO).min(recent);
+        BigDecimal total = BigDecimal.ZERO;
+        for (Map.Entry<Pot, BigDecimal> entry : recent.entrySet()) {
+            BigDecimal open = account.open.getOrDefault(entry.getKey(), BigDecimal.ZERO);
+            total = total.add(entry.getValue().subtract(open).max(BigDecimal.ZERO));
+        }
+        return total;
     }
 
     /** Takes up to {@code back} off the Vault payouts still waiting from the bets in question; returns how much. */
@@ -1061,6 +1079,10 @@ public final class StakeLedger {
             boolean done = event.pot.items() ? event.seq <= account.saved
                 : event.seq <= account.vaultSaved && (event.type != Type.CLOSE || event.inHand().signum() <= 0);
             if (!done || event.recovery && event.inHand().signum() > 0) {
+                continue;
+            }
+            if (!event.pot.items() && account.open.containsKey(event.pot)) {
+                // The journal is the only record of an open Vault bet, and it is rewritten from these.
                 continue;
             }
             if (event.type == Type.ADJUST || event.booked) {
