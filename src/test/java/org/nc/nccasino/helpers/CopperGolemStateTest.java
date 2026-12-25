@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class CopperGolemStateTest {
@@ -48,5 +49,16 @@ class CopperGolemStateTest {
         assertNull(CopperGolemState.get(golem));
         assertNull(CopperGolemState.cycle(golem));
         assertEquals("unknown", VariantNames.id(CopperGolemState.get(golem)));
+    }
+
+    @Test
+    void aWaxedGolemStopsWeathering() {
+        CopperGolem golem = mock(CopperGolem.class);
+        CopperGolemState.wax(golem);
+        verify(golem).setNextWeatheringTick(-2L);
+
+        Zombie zombie = mock(Zombie.class);
+        CopperGolemState.wax(zombie);
+        verifyNoInteractions(zombie);
     }
 }

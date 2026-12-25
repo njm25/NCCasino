@@ -4,6 +4,8 @@ import org.bukkit.entity.Mob;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.Location;
+import org.nc.nccasino.helpers.CopperGolemState;
+import org.nc.nccasino.helpers.SulfurCubes;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -116,8 +118,15 @@ public class JockeyManager {
             position++;
         }
         
+        waxGolems();
         // Start the looking behavior for the stack
         startStackLooking();
+    }
+
+    private void waxGolems() {
+        for (JockeyNode jockey : jockeys) {
+            CopperGolemState.wax(jockey.getMob());
+        }
     }
 
     public void refresh() {
@@ -159,6 +168,7 @@ public class JockeyManager {
             parent.setChild(node);
             position++;
         }
+        waxGolems();
     }
 
     private void startStackLooking() {
@@ -230,6 +240,10 @@ public class JockeyManager {
                         cancel();
                         lookTasks.remove(dealer.getUniqueId());
                         return;
+                    }
+
+                    for (JockeyNode jockey : jockeys) {
+                        SulfurCubes.spitOut(jockey.getMob());
                     }
 
                     // Update target or mode

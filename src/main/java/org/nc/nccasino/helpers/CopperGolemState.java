@@ -17,6 +17,8 @@ import org.bukkit.entity.Entity;
 public final class CopperGolemState {
     private static final String[] STATE_NAMES = {"WeatherState", "WeatheringState"};
     private static final Class<?> COPPER_GOLEM = findCopperGolemClass();
+    /** The next weathering tick Minecraft gives a waxed golem. */
+    private static final long WAXED = -2L;
 
     private CopperGolemState() {
     }
@@ -55,6 +57,24 @@ public final class CopperGolemState {
             }
         }
         return null;
+    }
+
+    /** Waxes the golem, so it keeps the stage the admin picked; does nothing to other mobs. */
+    public static void wax(Entity golem) {
+        if (!is(golem)) {
+            return;
+        }
+        try {
+            Class<?> oxidizing = Class.forName("org.bukkit.entity.CopperGolem$Oxidizing");
+            Object waxed = oxidizing.getMethod("waxed").invoke(null);
+            COPPER_GOLEM.getMethod("setOxidizing", oxidizing).invoke(golem, waxed);
+        } catch (ReflectiveOperationException | LinkageError notPaper) {
+            try {
+                COPPER_GOLEM.getMethod("setNextWeatheringTick", long.class).invoke(golem, WAXED);
+            } catch (ReflectiveOperationException e) {
+                // Neither server's way to say it: the golem weathers on.
+            }
+        }
     }
 
     private static Enum<?> read(Entity golem, String name) {

@@ -15,6 +15,7 @@ import org.nc.nccasino.helpers.CopperGolemState;
 import org.nc.nccasino.helpers.CubeMobs;
 import org.nc.nccasino.helpers.PageButtons;
 import org.nc.nccasino.helpers.MenuIcons;
+import org.nc.nccasino.helpers.MobAges;
 import org.nc.nccasino.helpers.VariantNames;
 import org.nc.nccasino.Nccasino;
 import org.nc.nccasino.entities.Dealer;
@@ -488,12 +489,8 @@ public class JockeyOptionsMenu extends Menu {
 
     private void handleAgeToggle(Player player) {
         Mob mob = jockey.getMob();
-        if (mob instanceof Ageable ageable) {
-            if (ageable.isAdult()) {
-                ageable.setBaby();
-            } else {
-                ageable.setAdult();
-            }
+        if (MobAges.canChange(mob) && mob instanceof Ageable ageable) {
+            MobAges.toggle(ageable);
             Dealer.lockAge(mob);
             switch (plugin.getPreferences(player.getUniqueId()).getMessageSetting()) {
                 case VERBOSE -> player.sendMessage(text(
@@ -643,11 +640,7 @@ public class JockeyOptionsMenu extends Menu {
     }
 
     private boolean isAgeable(Mob mob) {
-        return (mob instanceof Ageable)
-            && !(mob instanceof Parrot)
-            && !(mob instanceof Frog)
-            && !(mob instanceof PiglinBrute)
-            && !(mob instanceof WanderingTrader);
+        return MobAges.canChange(mob);
     }
 
     private String getCurrentSizeOrAge(Mob mob) {

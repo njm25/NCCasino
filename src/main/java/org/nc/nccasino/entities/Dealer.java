@@ -32,6 +32,7 @@ import org.nc.nccasino.games.Mines.MinesInventory;
 import org.nc.nccasino.games.Roulette.RouletteInventory;
 import org.nc.nccasino.games.Slots.SlotsInventory;
 import org.nc.nccasino.helpers.AttributeHelper;
+import org.nc.nccasino.helpers.SulfurCubes;
 import org.nc.nccasino.integrations.CitizensDealerSupport;
 
 import java.util.HashMap;
@@ -120,7 +121,7 @@ public class Dealer {
             ((Villager) mob).setProfession(Villager.Profession.NONE);
             //mob.setAI(true);
         }
-        if (mob instanceof Slime){
+        if (mob instanceof Slime && !SulfurCubes.is(mob)){
             ((Slime)mob).setSize(3);
         }
         if (mob instanceof MagmaCube){

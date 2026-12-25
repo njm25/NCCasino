@@ -6,6 +6,7 @@ import org.bukkit.entity.MagmaCube;
 import org.bukkit.entity.Shulker;
 import org.bukkit.attribute.AttributeInstance;
 import org.nc.nccasino.helpers.AttributeHelper;
+import org.nc.nccasino.helpers.SulfurCubes;
 import java.util.UUID;
 import java.util.List;
 import java.util.ArrayList;
@@ -65,7 +66,7 @@ public class JockeyNode {
         }
 
         // Special handling for specific mob types
-        if (mob instanceof Slime) {
+        if (mob instanceof Slime && !SulfurCubes.is(mob)) {
             ((Slime)mob).setSize(3);
         }
         if (mob instanceof MagmaCube) {

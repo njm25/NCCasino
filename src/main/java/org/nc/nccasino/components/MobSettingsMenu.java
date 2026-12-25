@@ -13,6 +13,7 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.nc.nccasino.helpers.CopperGolemState;
 import org.nc.nccasino.helpers.CubeMobs;
+import org.nc.nccasino.helpers.MobAges;
 import org.nc.nccasino.helpers.VariantNames;
 import org.nc.nccasino.Nccasino;
 import org.nc.nccasino.entities.Menu;
@@ -804,11 +805,7 @@ public class MobSettingsMenu extends Menu {
     }
 
     private boolean isAgeable(Mob mob) {
-        return mob instanceof org.bukkit.entity.Ageable 
-            && !(mob instanceof Parrot)
-            && !(mob instanceof Frog)
-            && !(mob instanceof PiglinBrute)
-            && !(mob instanceof WanderingTrader);
+        return MobAges.canChange(mob);
     }
 
     private boolean isComplicatedVariant(Mob mob) {

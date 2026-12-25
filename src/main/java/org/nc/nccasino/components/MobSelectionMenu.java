@@ -35,14 +35,12 @@ import org.bukkit.entity.Mob;
 import org.bukkit.entity.MushroomCow;
 import org.bukkit.entity.Panda;
 import org.bukkit.entity.Parrot;
-import org.bukkit.entity.PiglinBrute;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Rabbit;
 import org.bukkit.entity.Sheep;
 import org.bukkit.entity.Slime;
 import org.bukkit.entity.TropicalFish;
 import org.bukkit.entity.Villager;
-import org.bukkit.entity.WanderingTrader;
 import org.bukkit.entity.Wolf;
 import org.bukkit.entity.ZombieVillager;
 import org.bukkit.event.inventory.InventoryClickEvent;
@@ -52,6 +50,7 @@ import org.nc.nccasino.helpers.CopperGolemState;
 import org.nc.nccasino.helpers.PageButtons;
 import org.nc.nccasino.helpers.DealerSettingsSnapshot;
 import org.nc.nccasino.helpers.MenuIcons;
+import org.nc.nccasino.helpers.MobAges;
 import org.nc.nccasino.helpers.VariantNames;
 import org.nc.nccasino.Nccasino;
 import org.nc.nccasino.entities.Dealer;
@@ -1078,9 +1077,8 @@ public class MobSelectionMenu extends Menu {
         
         org.bukkit.entity.Ageable ageable = (org.bukkit.entity.Ageable) dealer;
         Dealer.lockAge(dealer);
-        if (ageable.isAdult()) {
-            
-            ageable.setBaby();
+        MobAges.toggle(ageable);
+        if (!ageable.isAdult()) {
             switch (plugin.getPreferences(player.getUniqueId()).getMessageSetting()) {
                 case VERBOSE -> player.sendMessage(text(
                     "mob-selection.age-set",
@@ -1090,7 +1088,6 @@ public class MobSelectionMenu extends Menu {
                 default -> {}
             }
         } else {
-            ageable.setAdult();
             switch (plugin.getPreferences(player.getUniqueId()).getMessageSetting()) {
                 case VERBOSE -> player.sendMessage(text(
                     "mob-selection.age-set",
@@ -1101,7 +1098,8 @@ public class MobSelectionMenu extends Menu {
             }
         }
     }
-        if (dealer instanceof Slime slime&&!(dealer instanceof MagmaCube)) {
+        // Not also for a mob with an age: a sulfur cube can count as a slime.
+        else if (dealer instanceof Slime slime&&!(dealer instanceof MagmaCube)) {
             int newSize = (slime.getSize() % 30) + 1; // Cycle through 1 → 2 → 3 → 1
             slime.setSize(newSize);
             switch (plugin.getPreferences(player.getUniqueId()).getMessageSetting()) {
@@ -1187,11 +1185,7 @@ public class MobSelectionMenu extends Menu {
     }
 
     private boolean isAgeable(Mob mob) {
-        return mob instanceof org.bukkit.entity.Ageable&&
-        !(mob instanceof Parrot) &&
-        !(mob instanceof Frog) &&
-        !(mob instanceof PiglinBrute) &&
-        !(mob instanceof WanderingTrader);
+        return MobAges.canChange(mob);
     }
 
     private String getVariantName(Mob mob) {
