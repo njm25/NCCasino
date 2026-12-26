@@ -10,16 +10,17 @@ Blackjack, Roulette, Baccarat, Mines, Dragon Descent, Coin Flip (against another
 
 ## Requirements
 
-- Minecraft 1.21 (1.21.0) through 1.21.11, or Minecraft 26.1.1 through 26.3, on Paper. The same JAR works on all of them.
-  - Paper 26.4 and 26.4.1 also passed our tests, but Paper only has alpha builds of them, so treat them as experimental.
-  - Spigot: earlier 1.5.0 builds were tested on Spigot up to 26.3. The final 1.5.0 JAR was tested on Paper only.
+- Minecraft 1.21 (1.21.0) through 1.21.11, or Minecraft 26.1.1 through 26.4.1, on Paper or Spigot. The same JAR works on all of them.
+  - Tested on Paper on every version in that range, and on Spigot 1.21.1, 1.21.11, 26.3 and 26.4.1.
+  - Paper marks its 26.4.1 builds as beta, and 1.21.5, 1.21.9, 26.1.1 and 26.4 as alpha. Keep backups if you use one of those on a live server.
   - On servers older than a game feature, that feature is simply left out. For example, mobs the server cannot spawn are hidden from the dealer pickers.
 - Java 21 or newer for Minecraft 1.21, Java 25 for Minecraft 26.
 - Optional: [Vault](https://www.spigotmc.org/resources/vault.34315/) with an economy plugin, for dealers that play for money instead of items.
 - Optional: [Citizens](https://www.spigotmc.org/resources/citizens.13811/), for NPC dealers. Use the Citizens build made for your server version:
   - Tested with 2.0.35 (build 3580) on 1.21 and 1.21.1, 2.0.36 on 1.21.3, 2.0.37 on 1.21.4, 2.0.38 on 1.21.5, 2.0.41 on 1.21.6 to 1.21.8, 2.0.42 on 1.21.9 and 1.21.10, and 2.0.43 on 1.21.11.
   - Tested with 2.0.44 on 26.1.1, 26.1.2 and 26.3, and 2.0.45 (build 4287) on 26.2, 26.4 and 26.4.1. 2.0.43 does not load on 26.3.
-  - On Spigot 1.21.11, Citizens 2.0.43 cannot spawn player-type NPCs (a Citizens bug); 2.0.41 works.
+  - On Spigot 1.21.11, use 2.0.41 (build 4100). Player-type NPCs do not show with 2.0.42 or 2.0.43 (a Citizens bug).
+  - On Spigot 26.4.1, do not create player-type NPCs: with 2.0.45 (builds 4282 and 4287) that crashes the server, even without NCCasino (a Citizens bug). Mob NPCs work.
 
 ## Installing and upgrading
 
